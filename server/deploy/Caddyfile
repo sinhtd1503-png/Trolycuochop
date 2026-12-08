@@ -1,0 +1,8 @@
+# Dùng khi cổng 80/443 trên VPS còn trống. Caddy tự cấp HTTPS miễn phí.
+# Chưa có tên miền? Dùng <IP-VPS>.sslip.io, ví dụ 203-0-113-5.sslip.io
+meeting.example.com {
+    request_body {
+        max_size 300MB
+    }
+    reverse_proxy 127.0.0.1:8088
+}

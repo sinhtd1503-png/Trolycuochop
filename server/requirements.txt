@@ -1,0 +1,5 @@
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+google-genai==3.8.0
+python-docx==1.2.0
