@@ -1,10 +1,23 @@
 {
-  "cli": { "appVersionSource": "remote" },
+  "cli": {
+    "appVersionSource": "remote"
+  },
   "build": {
     "preview": {
       "distribution": "internal",
-      "android": { "buildType": "apk" }
+      "android": {
+        "buildType": "apk"
+      },
+      "environment": "preview",
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "https://bienban.13-140-137-147.sslip.io"
+      }
     },
-    "production": {}
+    "production": {
+      "environment": "production",
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "https://bienban.13-140-137-147.sslip.io"
+      }
+    }
   }
 }
