@@ -115,7 +115,7 @@ apt install -y certbot python3-certbot-nginx && certbot --nginx -d TEN-MIEN
 (certbot hỏi email và đồng ý điều khoản → nhập email, gõ `Y`.)
 
 ### Phương án B — Cổng 80/443 còn trống (Bước 2 không hiện dòng `:80` / `:443`)
-  
+
 ```
 apt install -y caddy && cp /opt/trolycuochop/server/deploy/Caddyfile /etc/caddy/Caddyfile && sed -i "s|meeting.example.com|TEN-MIEN|" /etc/caddy/Caddyfile && systemctl reload caddy
 ```
@@ -308,3 +308,94 @@ iOS 16 trở lên: Settings → Privacy & Security → **Developer Mode** → b�
 ## Khi có bản cập nhật app
 
 Chạy lại lệnh build ở Bước 12A (hoặc 12B.2), cài file mới đè lên bản cũ. Dữ liệu không mất (nằm trên server).
+
+---
+---
+
+# PHẦN 3 — Bản WEB (iPhone / iPad / máy tính — không cần Apple Developer)
+
+Bản web chạy ngay trên server hiện có, tại địa chỉ **https://bienban.13-140-137-147.sslip.io**.
+Có đủ: ghi âm → tạo biên bản → **gửi email (kèm file Word)**, **tải Word**, **in / lưu PDF**, chia sẻ qua Zalo…
+
+---
+
+## Bước 14 — Cập nhật server (chạy trên VPS)
+
+Đăng nhập VPS như Bước 1, rồi:
+
+```
+cd /opt/trolycuochop && git pull && cd server && docker compose up -d --build
+```
+
+Kiểm tra: mở **https://bienban.13-140-137-147.sslip.io** trên máy tính → thấy trang **Cài đặt / Mã truy cập** là thành công.
+
+Nếu trang báo lỗi `413` khi tải bản ghi dài: dùng nginx thì kiểm tra dòng `client_max_body_size 300M` (Bước 7).
+
+---
+
+## Bước 15 — Bật gửi email (tuỳ chọn, khuyên dùng)
+
+Không làm bước này thì nút **Gửi qua email** sẽ mở ứng dụng Mail của máy với nội dung tóm tắt (bạn tự đính kèm file Word).
+Làm bước này thì server **tự gửi email kèm file Word** tới các địa chỉ bạn nhập.
+
+**15.1 — Tạo "Mật khẩu ứng dụng" Gmail** (dùng một tài khoản Gmail làm hộp thư gửi):
+
+1. Vào https://myaccount.google.com/security → bật **Xác minh 2 bước** (nếu chưa bật).
+2. Vào https://myaccount.google.com/apppasswords → đặt tên `Bien ban` → **Tạo**.
+3. Google hiện mật khẩu 16 ký tự (dạng `abcd efgh ijkl mnop`) → chép lại, **bỏ hết dấu cách**.
+
+**15.2 — Điền vào server** — sửa `EMAIL-CUA-BAN@gmail.com` và `MATKHAU16KYTU` **trước khi dán**:
+
+```
+cd /opt/trolycuochop/server && sed -i -e "s|^SMTP_HOST=.*|SMTP_HOST=smtp.gmail.com|" -e "s|^SMTP_PORT=.*|SMTP_PORT=587|" -e "s|^SMTP_USER=.*|SMTP_USER=EMAIL-CUA-BAN@gmail.com|" -e "s|^SMTP_PASSWORD=.*|SMTP_PASSWORD=MATKHAU16KYTU|" -e "s|^SMTP_FROM=.*|SMTP_FROM=EMAIL-CUA-BAN@gmail.com|" .env
+```
+
+Nếu lệnh trên không đổi gì (file `.env` cũ chưa có các dòng SMTP), dùng lệnh này thay thế (cũng sửa trước khi dán):
+
+```
+cd /opt/trolycuochop/server && printf '\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\nSMTP_USER=EMAIL-CUA-BAN@gmail.com\nSMTP_PASSWORD=MATKHAU16KYTU\nSMTP_FROM=EMAIL-CUA-BAN@gmail.com\n' >> .env
+```
+
+Kiểm tra rồi khởi động lại:
+
+```
+cd /opt/trolycuochop/server && grep SMTP .env && docker compose up -d
+```
+
+---
+
+## Bước 16 — Dùng trên iPhone / iPad
+
+1. Mở **Safari** (bắt buộc Safari), vào **https://bienban.13-140-137-147.sslip.io**
+2. Dán **mã truy cập** (trong `TOKEN.local.txt`) → **Lưu & kiểm tra kết nối**. Chỉ cần nhập 1 lần.
+3. Ghim ra màn hình chính để dùng như app: nút **Chia sẻ ⬆︎** → **Thêm vào MH chính** → **Thêm**.
+4. Lần đầu bấm **Bắt đầu ghi âm**: Safari hỏi quyền micro → **Cho phép**.
+
+⚠️ **Quan trọng khi họp bằng bản web trên iPhone/iPad:**
+- **Giữ màn hình sáng, không khoá máy, không chuyển sang app khác** — Safari tắt micro khi trang bị ẩn.
+  (Trang tự giữ màn hình luôn sáng; nếu micro bị ngắt, trang báo đỏ và phần đã ghi vẫn được giữ.)
+- Họp dài: **cắm sạc**, bật chế độ **Không làm phiền** để cuộc gọi đến không cắt ngang.
+- Bản ghi được lưu dần vào máy mỗi 5 giây. Lỡ đóng trang hoặc mất mạng → mở lại trang, bản ghi hiện ở mục
+  **"Chưa tải lên"** → bấm **Tải lên & tạo biên bản** (hoặc **Lưu file ghi âm** để giữ bản sao).
+
+---
+
+## Bước 17 — Chia sẻ biên bản
+
+Ở màn hình biên bản, phần **Chia sẻ biên bản**:
+
+| Nút | Tác dụng |
+|---|---|
+| ✉︎ **Gửi qua email** | Nhập email người nhận (nhiều địa chỉ cách nhau dấu phẩy) → server gửi kèm file Word. App nhớ danh sách cho lần sau. |
+| ⬇︎ **Tải Word** | Tải file `.docx` về máy (iPhone: lưu vào app Tệp) |
+| ⎙ **In / Lưu PDF** | Mở hộp thoại in → chọn **Lưu dưới dạng PDF** (máy tính) hoặc chụm 2 ngón ra trên bản xem trước → Chia sẻ (iPhone) |
+| **Chia sẻ…** | Gửi file Word qua Zalo, Mail, AirDrop… |
+| **Sao chép văn bản** | Chép toàn bộ biên bản để dán vào tin nhắn |
+
+---
+
+## Android
+
+Có 2 lựa chọn — dùng cái nào cũng được, dữ liệu chung một server:
+- **Bản web** như trên (Chrome → menu ⋮ → **Thêm vào màn hình chính**). Cũng phải giữ màn hình sáng khi họp.
+- **App Android** (đã build ở Bước 12A) — ưu điểm: **vẫn ghi âm khi khoá màn hình**.

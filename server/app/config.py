@@ -15,6 +15,14 @@ TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "gemini-3.5-flash-lite")
 MINUTES_MODEL = os.getenv("MINUTES_MODEL", "gemini-3.8-flash")
 CHUNK_MINUTES = int(os.getenv("CHUNK_MINUTES", "20"))
 
+# Gửi biên bản qua email (tuỳ chọn). Gmail: smtp.gmail.com, 587, dùng "Mật khẩu ứng dụng".
+SMTP_HOST = os.getenv("SMTP_HOST", "")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "") or SMTP_USER
+EMAIL_ENABLED = bool(SMTP_HOST and SMTP_FROM)
+
 # Giá Gemini API (Standard paid tier), USD / 1M token, tra cứu 12/2026.
 # Mỗi model là danh sách (áp dụng_từ_ngày, giá) — giá mới nhất có ngày <= hôm nay được dùng.
 _DEFAULT_PRICES: dict[str, list[tuple[str, dict]]] = {

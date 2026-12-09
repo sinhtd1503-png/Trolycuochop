@@ -7,9 +7,10 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, export, pipeline
+from . import config, db, export, mailer, pipeline
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 app = FastAPI(title="Trợ lý cuộc họp")
@@ -143,3 +144,29 @@ def markdown(mid: str):
     if not m.get("minutes"):
         raise HTTPException(409, "Biên bản chưa sẵn sàng")
     return PlainTextResponse(export.to_markdown(m))
+
+
+class EmailIn(BaseModel):
+    to: list[str]
+    note: str = ""
+
+
+@app.post("/meetings/{mid}/email", dependencies=[Depends(auth)])
+def email(mid: str, body: EmailIn):
+    if not config.EMAIL_ENABLED:
+        raise HTTPException(400, "Server chưa cấu hình gửi email (SMTP).")
+    m = _get(mid)
+    if not m.get("minutes"):
+        raise HTTPException(409, "Biên bản chưa sẵn sàng")
+    to = [e.strip() for e in body.to if e.strip()]
+    if not to or len(to) > 20 or not all(mailer.EMAIL_RE.match(e) for e in to):
+        raise HTTPException(400, "Địa chỉ email không hợp lệ")
+    try:
+        mailer.send_minutes(m, to, body.note)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Gửi email thất bại: {e}") from e
+    return {"ok": True, "sent_to": to}
+
+
+# Bản web (dùng trên iPhone/iPad/máy tính qua trình duyệt). Khai báo SAU cùng để API được ưu tiên.
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="web")

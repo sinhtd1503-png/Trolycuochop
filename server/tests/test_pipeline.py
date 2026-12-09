@@ -15,8 +15,8 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("CHUNK_MINUTES", "1")
     import importlib
 
-    from app import config, db, main, pipeline
-    for mod in (config, db, pipeline, main):
+    from app import config, db, mailer, main, pipeline
+    for mod in (config, db, pipeline, mailer, main):
         importlib.reload(mod)
 
     minutes = {
@@ -84,3 +84,51 @@ def test_full_flow(api, tmp_path):
     # xoá vẫn giữ chi phí trong ngân sách
     assert c.delete(f"/meetings/{mid}", headers=h).status_code == 200
     assert abs(c.get("/budget", headers=h).json()["spent_usd"] - expected) < 1e-6
+
+
+def test_web_email_and_browser_audio(api, tmp_path, monkeypatch):
+    c, fake = api
+    from app import config, mailer
+    h = {"Authorization": "Bearer t"}
+    # Trang web phục vụ công khai, API vẫn cần mã
+    assert "Trợ lý cuộc họp" in c.get("/").text
+    assert c.get("/app.js").status_code == 200
+    assert c.get("/meetings").status_code == 401
+    # File webm từ trình duyệt (không có thời lượng trong header) vẫn đo được
+    webm = tmp_path / "rec.webm"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=20",
+                    "-c:a", "libopus", "-f", "webm", "-live", "1", str(webm)], check=True)
+    r = c.post("/meetings", headers=h, files={"audio": ("rec.webm", webm.read_bytes(), "audio/webm")},
+               data={"title": "Web"})
+    mid = r.json()["id"]
+    for _ in range(100):
+        m = c.get(f"/meetings/{mid}", headers=h).json()
+        if m["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert m["status"] == "done", m.get("error")
+    assert 19 <= m["duration_sec"] <= 21
+    # Email: chưa cấu hình -> 400; cấu hình rồi -> gửi kèm docx
+    assert c.post(f"/meetings/{mid}/email", headers=h, json={"to": ["a@b.com"]}).status_code == 400
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def starttls(self): pass
+        def login(self, u, p): pass
+        def send_message(self, msg): sent.append(msg)
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(config, "EMAIL_ENABLED", True)
+    monkeypatch.setattr(config, "SMTP_HOST", "smtp.x")
+    monkeypatch.setattr(config, "SMTP_FROM", "me@x.com")
+    assert c.post(f"/meetings/{mid}/email", headers=h, json={"to": ["bad"]}).status_code == 400
+    r = c.post(f"/meetings/{mid}/email", headers=h, json={"to": ["a@b.com", "c@d.vn"], "note": "Gửi anh chị"})
+    assert r.status_code == 200, r.text
+    msg = sent[0]
+    assert msg["To"] == "a@b.com, c@d.vn" and "Biên bản cuộc họp" in msg["Subject"]
+    att = [p for p in msg.iter_attachments()]
+    assert att[0].get_filename().endswith(".docx") and att[0].get_content()[:2] == b"PK"
+    assert c.get("/budget", headers=h).json()["email_enabled"] is True

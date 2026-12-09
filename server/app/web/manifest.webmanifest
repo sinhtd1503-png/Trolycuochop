@@ -1,0 +1,9 @@
+{
+  "name": "Trợ lý cuộc họp",
+  "short_name": "Biên bản",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F4F6FA",
+  "theme_color": "#1F3A5F",
+  "icons": [{ "src": "/icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }]
+}

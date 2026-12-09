@@ -5,6 +5,7 @@ kể cả khi các bước sau bị lỗi, để báo cáo ngân sách luôn ch�
 """
 import json
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -39,9 +40,22 @@ def client():
 def probe_duration(path: Path) -> float:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True,
     ).stdout.strip()
-    return float(out or 0)
+    try:
+        return float(out)
+    except ValueError:
+        pass
+    # File ghi từ trình duyệt (webm/mp4 phân mảnh) thường không ghi thời lượng -> giải mã để đo
+    err = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-f", "null", "-"],
+        capture_output=True, text=True,
+    ).stderr
+    times = re.findall(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+    if not times:
+        return 0.0
+    h, m, sec = times[-1]
+    return int(h) * 3600 + int(m) * 60 + float(sec)
 
 
 def split_audio(src: Path, workdir: Path) -> list[Path]:
@@ -301,4 +315,5 @@ def budget_status() -> dict:
         "usd_vnd": config.USD_VND,
         "transcribe_model": config.TRANSCRIBE_MODEL,
         "minutes_model": config.MINUTES_MODEL,
+        "email_enabled": config.EMAIL_ENABLED,
     }
