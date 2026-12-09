@@ -2,6 +2,7 @@
 import re
 import smtplib
 from email.message import EmailMessage
+from email.utils import formataddr
 
 from . import config, export
 
@@ -13,7 +14,8 @@ def send_minutes(m: dict, to: list[str], note: str = "") -> None:
     title = mn.get("title") or m.get("title") or "Cuộc họp"
     msg = EmailMessage()
     msg["Subject"] = f"Biên bản cuộc họp: {title} ({export._fmt_date(m.get('meeting_date'))})"
-    msg["From"] = config.SMTP_FROM
+    msg["From"] = formataddr((config.SMTP_FROM_NAME, config.SMTP_FROM))
+    msg["Reply-To"] = config.SMTP_FROM
     msg["To"] = ", ".join(to)
     body = (note.strip() + "\n\n" if note.strip() else "") + export.to_markdown(m)
     msg.set_content(body)

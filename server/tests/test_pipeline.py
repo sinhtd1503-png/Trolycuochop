@@ -132,3 +132,39 @@ def test_web_email_and_browser_audio(api, tmp_path, monkeypatch):
     att = [p for p in msg.iter_attachments()]
     assert att[0].get_filename().endswith(".docx") and att[0].get_content()[:2] == b"PK"
     assert c.get("/budget", headers=h).json()["email_enabled"] is True
+
+
+def test_title_edit_copyright_and_no_money_in_exports(api, tmp_path):
+    c, fake = api
+    import io
+    from docx import Document
+    h = {"Authorization": "Bearer t"}
+    wav = tmp_path / "a.m4a"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=5", "-c:a", "aac", str(wav)], check=True)
+    mid = c.post("/meetings", headers=h, files={"audio": ("a.m4a", wav.read_bytes(), "audio/m4a")},
+                 data={"title": "Cũ", "meeting_date": "2026-12-09"}).json()["id"]
+    for _ in range(100):
+        if c.get(f"/meetings/{mid}", headers=h).json()["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    # Sửa chủ đề: cập nhật cả danh sách lẫn biên bản
+    assert c.patch(f"/meetings/{mid}", headers=h, json={"title": "  "}).status_code == 400
+    assert c.patch(f"/meetings/{mid}", headers=h, json={"title": "Họp chiến lược 2027"}).status_code == 200
+    m = c.get(f"/meetings/{mid}", headers=h).json()
+    assert m["title"] == m["minutes"]["title"] == "Họp chiến lược 2027"
+    assert m["copyright"] == "Copyright © 2026 SinhTD. All rights reserved."
+    assert c.get("/meetings", headers=h).json()[0]["title"] == "Họp chiến lược 2027"
+    # Biên bản xuất ra: có bản quyền, không có tiền/ngân sách
+    md = c.get(f"/meetings/{mid}/markdown", headers=h).text
+    assert "Họp chiến lược 2027" in md and md.rstrip().endswith("Copyright © 2026 SinhTD. All rights reserved.")
+    doc = Document(io.BytesIO(c.get(f"/meetings/{mid}/docx", headers=h).content))
+    body = "\n".join(p.text for p in doc.paragraphs) + "\n".join(
+        cell.text for t in doc.tables for row in t.rows for cell in row.cells)
+    footer = doc.sections[0].footer.paragraphs[0].text
+    assert footer == "Copyright © 2026 SinhTD. All rights reserved."
+    for text in (md, body):
+        for word in ("$", "USD", "₫", "Chi phí", "Ngân sách", "ngân sách"):
+            assert word not in text, word
+    # Email: chưa có tài khoản/mật khẩu trong .env -> chưa bật
+    b = c.get("/budget", headers=h).json()
+    assert b["email_enabled"] is False

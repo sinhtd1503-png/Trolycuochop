@@ -17,6 +17,12 @@ def _fmt_date(s: str | None) -> str:
         return s or ""
 
 
+def copyright_line(m: dict) -> str:
+    from .config import COPYRIGHT_OWNER
+    year = (m.get("meeting_date") or "")[:4] or str(date.today().year)
+    return f"Copyright © {year} {COPYRIGHT_OWNER}. All rights reserved."
+
+
 def _shade(cell, hex_color):
     tcPr = cell._tc.get_or_add_tcPr()
     shd = OxmlElement("w:shd")
@@ -99,6 +105,12 @@ def to_docx(m: dict) -> bytes:
         for d in mn["open_issues"]:
             doc.add_paragraph(d, style="List Bullet")
 
+    # Chân trang mọi trang: bản quyền
+    fp = doc.sections[0].footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fr = fp.add_run(copyright_line(m))
+    fr.font.size, fr.font.color.rgb = Pt(9), RGBColor(0x6B, 0x72, 0x80)
+
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
@@ -127,4 +139,5 @@ def to_markdown(m: dict) -> str:
         L.append("| " + " | ".join(c.replace("|", "/").replace("\n", " ") for c in cells) + " |")
     if mn.get("open_issues"):
         L += ["", "## V. Vấn đề còn bỏ ngỏ"] + [f"- {d}" for d in mn["open_issues"]]
+    L += ["", "---", copyright_line(m)]
     return "\n".join(L) + "\n"

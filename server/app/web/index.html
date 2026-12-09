@@ -68,10 +68,24 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px); transform: translateX(-50%);
     background: #222; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 20; max-width: 90%; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; background: var(--soft); padding: 4px; border-radius: 12px; }
+  .tabs a { flex: 1; text-align: center; padding: 9px 6px; border-radius: 9px; text-decoration: none;
+    color: var(--primary); font-weight: 600; font-size: 15px; }
+  .tabs a.on { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .icon-btn { background: none; border: 0; color: var(--primary); font-size: 18px; cursor: pointer; padding: 0 4px; vertical-align: middle; }
+  .copyright { text-align: center; color: var(--muted); font-size: 12px; margin: 16px 0 8px; }
+  table.cost { min-width: 520px; }
+  table.cost td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  table.cost tr.total td { font-weight: 700; background: var(--soft); }
+  table.cost tr.detail td { background: #FAFBFD; }
   @media print {
-    header, .no-print, .btn { display: none !important; }
+    header, .no-print, .btn, .toast { display: none !important; }
+    .tbl-wrap { overflow: visible; } table { min-width: 0; }
+    th { background: #1F3A5F !important; color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body, main { background: #fff; padding: 0; }
     .card { border: 0; padding: 0 0 8px; }
+    .copyright { position: fixed; bottom: 0; left: 0; right: 0; margin: 0; }
+    @page { margin: 15mm 12mm 18mm; }
   }
 </style>
 </head>

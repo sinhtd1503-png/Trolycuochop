@@ -316,4 +316,6 @@ def budget_status() -> dict:
         "transcribe_model": config.TRANSCRIBE_MODEL,
         "minutes_model": config.MINUTES_MODEL,
         "email_enabled": config.EMAIL_ENABLED,
+        "email_from": config.SMTP_FROM,
+        "deleted_spent_usd": round(float(db.get_setting("deleted_spent", 0) or 0), 6),
     }

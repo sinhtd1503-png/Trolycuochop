@@ -91,7 +91,26 @@ def _get(mid):
 def get_meeting(mid: str):
     m = _get(mid)
     m.pop("audio_path", None)
+    m["copyright"] = export.copyright_line(m)
     return m
+
+
+class MeetingPatch(BaseModel):
+    title: str
+
+
+@app.patch("/meetings/{mid}", dependencies=[Depends(auth)])
+def patch_meeting(mid: str, body: MeetingPatch):
+    """Sửa / bổ sung chủ đề cuộc họp bất cứ lúc nào (cập nhật cả biên bản)."""
+    m = _get(mid)
+    title = body.title.strip()
+    if not title or len(title) > 300:
+        raise HTTPException(400, "Chủ đề phải từ 1 đến 300 ký tự")
+    fields = {"title": title}
+    if m.get("minutes"):
+        fields["minutes"] = {**m["minutes"], "title": title}
+    db.update_meeting(mid, **fields)
+    return {"ok": True, "title": title}
 
 
 @app.post("/meetings/{mid}/retry", dependencies=[Depends(auth)])

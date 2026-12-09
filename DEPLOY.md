@@ -333,34 +333,27 @@ Nếu trang báo lỗi `413` khi tải bản ghi dài: dùng nginx thì kiểm t
 
 ---
 
-## Bước 15 — Bật gửi email (tuỳ chọn, khuyên dùng)
+## Bước 15 — Bật gửi email (gửi từ Gmail của bạn)
 
-Không làm bước này thì nút **Gửi qua email** sẽ mở ứng dụng Mail của máy với nội dung tóm tắt (bạn tự đính kèm file Word).
-Làm bước này thì server **tự gửi email kèm file Word** tới các địa chỉ bạn nhập.
+Không làm bước này thì nút **Gửi qua email** sẽ mở ứng dụng Mail của máy (bạn tự đính kèm file Word).
+Làm bước này thì server **tự gửi email từ Gmail của bạn, kèm file Word**, tới các địa chỉ bạn nhập.
+(Địa chỉ Gmail chỉ lưu trong file `.env` trên VPS — không đưa lên GitHub.)
 
-**15.1 — Tạo "Mật khẩu ứng dụng" Gmail** (dùng một tài khoản Gmail làm hộp thư gửi):
+**15.1 — Tạo "Mật khẩu ứng dụng" Gmail** (đăng nhập đúng tài khoản Gmail dùng để gửi):
 
 1. Vào https://myaccount.google.com/security → bật **Xác minh 2 bước** (nếu chưa bật).
 2. Vào https://myaccount.google.com/apppasswords → đặt tên `Bien ban` → **Tạo**.
-3. Google hiện mật khẩu 16 ký tự (dạng `abcd efgh ijkl mnop`) → chép lại, **bỏ hết dấu cách**.
+3. Google hiện mật khẩu 16 ký tự (dạng `abcd efgh ijkl mnop`) → chép lại.
 
-**15.2 — Điền vào server** — sửa `EMAIL-CUA-BAN@gmail.com` và `MATKHAU16KYTU` **trước khi dán**:
-
-```
-cd /opt/trolycuochop/server && sed -i -e "s|^SMTP_HOST=.*|SMTP_HOST=smtp.gmail.com|" -e "s|^SMTP_PORT=.*|SMTP_PORT=587|" -e "s|^SMTP_USER=.*|SMTP_USER=EMAIL-CUA-BAN@gmail.com|" -e "s|^SMTP_PASSWORD=.*|SMTP_PASSWORD=MATKHAU16KYTU|" -e "s|^SMTP_FROM=.*|SMTP_FROM=EMAIL-CUA-BAN@gmail.com|" .env
-```
-
-Nếu lệnh trên không đổi gì (file `.env` cũ chưa có các dòng SMTP), dùng lệnh này thay thế (cũng sửa trước khi dán):
+**15.2 — Điền vào server** — sửa 2 chỗ **trước khi dán**:
+- `EMAIL-GUI@gmail.com` → địa chỉ Gmail dùng để gửi
+- `MATKHAU16KYTU` → mật khẩu vừa tạo (**bỏ hết dấu cách**)
 
 ```
-cd /opt/trolycuochop/server && printf '\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\nSMTP_USER=EMAIL-CUA-BAN@gmail.com\nSMTP_PASSWORD=MATKHAU16KYTU\nSMTP_FROM=EMAIL-CUA-BAN@gmail.com\n' >> .env
+cd /opt/trolycuochop/server && sed -i -e "/^SMTP_USER=/d" -e "/^SMTP_PASSWORD=/d" .env && printf "SMTP_USER=%s\nSMTP_PASSWORD=%s\n" "EMAIL-GUI@gmail.com" "MATKHAU16KYTU" >> .env && docker compose up -d
 ```
 
-Kiểm tra rồi khởi động lại:
-
-```
-cd /opt/trolycuochop/server && grep SMTP .env && docker compose up -d
-```
+Kiểm tra: mở trang web → **⚙︎ Cài đặt** → dòng Email phải hiện **gửi từ** địa chỉ Gmail của bạn.
 
 ---
 
@@ -386,11 +379,24 @@ cd /opt/trolycuochop/server && grep SMTP .env && docker compose up -d
 
 | Nút | Tác dụng |
 |---|---|
-| ✉︎ **Gửi qua email** | Nhập email người nhận (nhiều địa chỉ cách nhau dấu phẩy) → server gửi kèm file Word. App nhớ danh sách cho lần sau. |
+| ✉︎ **Gửi qua email** | Nhập email người nhận (nhiều địa chỉ cách nhau dấu phẩy) → server gửi từ Gmail đã cấu hình ở Bước 15, kèm file Word. App nhớ danh sách cho lần sau. |
+| ✎ (cạnh chủ đề) | Sửa / bổ sung chủ đề cuộc họp bất cứ lúc nào — file Word, email, bản in đều dùng chủ đề mới. |
 | ⬇︎ **Tải Word** | Tải file `.docx` về máy (iPhone: lưu vào app Tệp) |
 | ⎙ **In / Lưu PDF** | Mở hộp thoại in → chọn **Lưu dưới dạng PDF** (máy tính) hoặc chụm 2 ngón ra trên bản xem trước → Chia sẻ (iPhone) |
 | **Chia sẻ…** | Gửi file Word qua Zalo, Mail, AirDrop… |
 | **Sao chép văn bản** | Chép toàn bộ biên bản để dán vào tin nhắn |
+
+Biên bản khi in / tải Word / gửi email **không có thông tin chi phí, ngân sách**, và có dòng
+**Copyright © năm SinhTD. All rights reserved.** ở chân trang.
+
+---
+
+## Bước 18 — Quản trị ngân sách
+
+Màn hình chính có 2 thẻ:
+- **📋 Cuộc họp** — ghi âm, danh sách và nội dung biên bản (không hiện tiền).
+- **💰 Quản trị ngân sách** — ngân sách còn lại, tổng đã chi, chi phí trung bình / giờ họp, **bảng chi phí theo từng
+  biên bản** (USD và VND; bấm một dòng để xem chi tiết từng lần gọi AI), và ô **đặt tổng ngân sách**.
 
 ---
 

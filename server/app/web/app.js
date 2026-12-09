@@ -116,13 +116,14 @@ let cleanup = null;
 async function route() {
   if (cleanup) { cleanup(); cleanup = null; }
   const h = location.hash.replace(/^#\/?/, '');
-  $back.hidden = h === '';
+  $back.hidden = h === '' || h === 'budget';
   window.scrollTo(0, 0);
   try {
     if (!getToken() && h !== 'settings') return go('settings');
     if (h === '') await home();
     else if (h === 'record') await recordScreen();
     else if (h === 'settings') await settings();
+    else if (h === 'budget') await budgetScreen();
     else if (h.startsWith('m/')) await meeting(h.slice(2));
     else go('');
   } catch (e) {
@@ -132,6 +133,10 @@ async function route() {
 addEventListener('hashchange', route);
 
 // ------------------------------------------------------------------ màn hình: trang chủ
+const tabs = (active) => `<nav class="tabs no-print">
+    <a href="#/" class="${active === 'meetings' ? 'on' : ''}">📋 Cuộc họp</a>
+    <a href="#/budget" class="${active === 'budget' ? 'on' : ''}">💰 Quản trị ngân sách</a></nav>`;
+
 function budgetCard(b) {
   if (!b) return '';
   const pct = b.budget_usd > 0 ? Math.max(0, b.remaining_usd / b.budget_usd) : 0;
@@ -146,15 +151,14 @@ function budgetCard(b) {
 
 async function home() {
   $title.textContent = 'Trợ lý cuộc họp';
-  $view.innerHTML = `<button class="btn danger" id="rec">●&nbsp; Bắt đầu ghi âm cuộc họp</button>
-    <div id="pending"></div><div id="budget"></div>
+  $view.innerHTML = tabs('meetings') + `<button class="btn danger" id="rec">●&nbsp; Bắt đầu ghi âm cuộc họp</button>
+    <div id="pending"></div>
     <h2 style="margin-top:16px">Cuộc họp gần đây</h2><div id="list"><div class="spinner"></div></div>`;
   document.getElementById('rec').onclick = () => go('record');
   await renderPending();
 
   const load = async () => {
-    const [b, list] = await Promise.all([api('/budget'), api('/meetings')]);
-    document.getElementById('budget').innerHTML = budgetCard(b);
+    const list = await api('/meetings');
     const el = document.getElementById('list');
     if (!el) return;
     el.innerHTML = list.length ? list.map((m) => {
@@ -162,7 +166,7 @@ async function home() {
       const st = ['done', 'failed'].includes(m.status) ? STATUS[m.status] : m.progress || STATUS[m.status];
       return `<div class="card item" data-id="${esc(m.id)}">
         <div style="font-weight:600">${esc(m.title || 'Cuộc họp')}</div>
-        <div class="muted">${viDate(m.meeting_date)} · ${dur(m.duration_sec)} · Chi phí ${usd(m.cost_usd)}</div>
+        <div class="muted">${viDate(m.meeting_date)} · ${dur(m.duration_sec)}</div>
         <div class="${cls}">${esc(st)}</div></div>`;
     }).join('') : '<div class="muted">Chưa có cuộc họp nào.</div>';
     el.querySelectorAll('.item').forEach((c) => (c.onclick = () => go('m/' + c.dataset.id)));
@@ -342,7 +346,7 @@ function minutesHtml(m) {
   const list = (arr) => `<ul>${arr.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
   return `<div class="card">
       <div class="doc-title">BIÊN BẢN CUỘC HỌP</div>
-      <div class="doc-sub">${esc(mn.title)}</div>
+      ${titleBlock(m)}
       <div class="kv"><b>Ngày họp</b><span>${viDate(m.meeting_date)}</span></div>
       <div class="kv"><b>Thời lượng</b><span>${dur(m.duration_sec)}</span></div>
       <div class="kv"><b>Thành phần</b><span>${esc(mn.participants.map((p) => p.name + (p.role ? ` (${p.role})` : '')).join('\n'))}</span></div>
@@ -360,7 +364,17 @@ function minutesHtml(m) {
           <td>${esc(a.pic)}</td><td>${esc(a.deadline)}</td></tr>`).join('')}
       </table></div>` : '<div class="muted">Không có hành động nào.</div>'}
     </div>
-    ${mn.open_issues?.length ? `<div class="card"><h2>V. Vấn đề còn bỏ ngỏ</h2>${list(mn.open_issues)}</div>` : ''}`;
+    ${mn.open_issues?.length ? `<div class="card"><h2>V. Vấn đề còn bỏ ngỏ</h2>${list(mn.open_issues)}</div>` : ''}
+    <div class="copyright">${esc(m.copyright)}</div>`;
+}
+
+function titleBlock(m) {
+  return `<div class="doc-sub"><span id="ttl">${esc(m.minutes?.title || m.title || 'Cuộc họp')}</span>
+    <button class="icon-btn no-print" id="editTitle" title="Sửa chủ đề" aria-label="Sửa chủ đề">✎</button></div>
+    <div id="titleForm" class="no-print" hidden>
+      <textarea id="ttlInput" style="min-height:60px"></textarea>
+      <div class="row"><button class="btn secondary" id="ttlCancel">Huỷ</button><button class="btn" id="ttlSave">Lưu chủ đề</button></div>
+    </div>`;
 }
 
 async function meeting(id) {
@@ -372,13 +386,8 @@ async function meeting(id) {
   const render = async () => {
     const [m, b] = await Promise.all([api('/meetings/' + id), api('/budget')]);
     const processing = !['done', 'failed'].includes(m.status);
-    const r = b.usd_vnd;
     $view.innerHTML = `
-      <div class="card" style="background:#EEF3F9">
-        <div class="muted">Chi phí cuộc họp này</div>
-        <div class="big" style="font-size:22px">${usd(m.cost_usd)} <span class="muted">≈ ${vnd(m.cost_usd, r)}</span></div>
-        <div class="muted">Ngân sách còn lại: ${usd(b.remaining_usd)} ≈ ${vnd(b.remaining_usd, r)} (đã dùng ${usd(b.spent_usd)} / ${usd(b.budget_usd)})</div>
-      </div>
+      ${!m.minutes ? `<div class="card no-print">${titleBlock(m)}</div>` : ''}
       ${processing ? `<div class="card center"><div class="spinner"></div><div>${esc(m.progress || STATUS[m.status])}</div>
         <div class="muted">Cuộc họp 1 giờ thường mất 2–5 phút. Có thể đóng trang, máy chủ vẫn xử lý.</div></div>` : ''}
       ${m.status === 'failed' ? `<div class="card" style="border-color:var(--accent)"><h2 class="err">Xử lý lỗi</h2>
@@ -397,8 +406,8 @@ async function meeting(id) {
         ${m.transcript ? `<button class="btn secondary" id="tx">${showTx ? 'Ẩn' : 'Xem'} bản ghi lời thoại</button>
           ${showTx ? `<div class="card"><pre class="transcript">${esc(m.transcript)}</pre></div>` : ''}
           ${!processing ? `<button class="btn secondary" id="regen">Soạn lại biên bản (tốn thêm ~$0.02)</button>` : ''}` : ''}
-        ${m.cost_detail?.length ? `<div class="card" style="margin-top:12px"><div class="muted">Chi tiết chi phí</div>
-          ${m.cost_detail.map((c) => `<div class="muted">${esc(c.step)} · ${esc(c.model)}: ${usd(c.usd)}</div>`).join('')}</div>` : ''}
+        <a class="muted" href="#/budget" style="display:block;margin:12px 0;text-align:center">
+          Chi phí xử lý: ${usd(m.cost_usd)} · Ngân sách còn lại: ${usd(b.remaining_usd)} — xem Quản trị ngân sách ›</a>
         ${!processing ? `<button class="btn danger" id="del">Xoá cuộc họp</button>` : ''}
       </div>`;
 
@@ -413,6 +422,18 @@ async function meeting(id) {
     on('regen', busy(async () => { await api(`/meetings/${id}/regenerate`, { method: 'POST' }); render(); }));
     on('tx', () => { showTx = !showTx; render(); });
     on('print', () => window.print());
+    on('editTitle', () => {
+      document.getElementById('titleForm').hidden = false;
+      const inp = document.getElementById('ttlInput');
+      inp.value = m.minutes?.title || m.title || ''; inp.focus();
+    });
+    on('ttlCancel', () => { document.getElementById('titleForm').hidden = true; });
+    on('ttlSave', busy(async () => {
+      const title = document.getElementById('ttlInput').value.trim();
+      if (!title) throw new Error('Chủ đề không được để trống');
+      await api('/meetings/' + id, { method: 'PATCH', body: JSON.stringify({ title }) });
+      toast('Đã cập nhật chủ đề'); render();
+    }));
     on('dlDocx', busy(async () => downloadBlob(await fetchFile(id, 'docx'), filename + '.docx')));
     on('copy', busy(async () => {
       const text = await (await fetchFile(id, 'markdown')).text();
@@ -430,7 +451,7 @@ async function meeting(id) {
         toast('Trình duyệt không hỗ trợ chia sẻ — đã tải file về.');
       }
     }));
-    on('email', () => emailForm(m, b.email_enabled));
+    on('email', () => emailForm(m, b));
     on('del', busy(async () => {
       if (!confirm('Xoá cuộc họp? Biên bản và file ghi âm trên máy chủ sẽ bị xoá.')) return;
       await api('/meetings/' + id, { method: 'DELETE' });
@@ -442,7 +463,8 @@ async function meeting(id) {
   await render();
 }
 
-function emailForm(m, enabled) {
+function emailForm(m, b) {
+  const enabled = b.email_enabled;
   const box = document.getElementById('emailBox');
   const saved = localStorage.getItem('lastEmails') || '';
   if (!enabled) {
@@ -455,6 +477,7 @@ function emailForm(m, enabled) {
     return;
   }
   box.innerHTML = `<div class="card">
+      <div class="muted" style="margin-bottom:8px">Gửi từ: <b>${esc(b.email_from)}</b></div>
       <label>Gửi tới (nhiều địa chỉ cách nhau bằng dấu phẩy)</label>
       <input id="to" type="email" multiple inputmode="email" autocomplete="email" value="${esc(saved)}" placeholder="a@congty.com, b@congty.com">
       <label>Lời nhắn (không bắt buộc)</label>
@@ -485,30 +508,78 @@ async function settings() {
       <input id="tk" type="password" autocomplete="off" autocapitalize="off" value="${esc(getToken())}">
       <button class="btn" id="save">Lưu &amp; kiểm tra kết nối</button>
     </div>
-    <div id="b"></div>
+    <div id="info"></div>
     <div class="card muted"><b>Dùng như app:</b> trên iPhone/iPad mở trang này bằng Safari → nút Chia sẻ ⬆︎ →
       <b>Thêm vào MH chính</b>. Trên Android (Chrome): menu ⋮ → <b>Thêm vào màn hình chính</b>.</div>`;
-  const showBudget = async () => {
+  const showInfo = async () => {
     const b = await api('/budget');
-    document.getElementById('b').innerHTML = budgetCard(b) + `<div class="card">
-      <h2>Đặt tổng ngân sách (USD)</h2>
-      <input id="nb" inputmode="decimal" placeholder="${b.budget_usd}">
-      <button class="btn secondary" id="setb">Cập nhật ngân sách</button>
-      <div class="muted">Model: ${esc(b.transcribe_model)} (chép lời) · ${esc(b.minutes_model)} (biên bản) ·
-        Email: ${b.email_enabled ? 'đã bật' : 'chưa cấu hình (dùng ứng dụng Mail của máy)'}</div></div>`;
+    document.getElementById('info').innerHTML = `<div class="card muted">
+      Model: ${esc(b.transcribe_model)} (chép lời) · ${esc(b.minutes_model)} (biên bản)<br>
+      Email: ${b.email_enabled ? 'gửi từ <b>' + esc(b.email_from) + '</b>' : 'chưa cấu hình mật khẩu ứng dụng Gmail (dùng ứng dụng Mail của máy)'}</div>`;
+  };
+  document.getElementById('save').onclick = async () => {
+    localStorage.setItem('token', document.getElementById('tk').value.trim());
+    try { await showInfo(); toast('Kết nối thành công'); setTimeout(() => go(''), 800); }
+    catch (e) { alert('Không kết nối được: ' + e.message); }
+  };
+  if (getToken()) showInfo().catch(() => {});
+}
+
+// ------------------------------------------------------------------ màn hình: quản trị ngân sách
+async function budgetScreen() {
+  $title.textContent = 'Quản trị ngân sách';
+  $view.innerHTML = tabs('budget') + '<div id="bc"><div class="spinner"></div></div>';
+  const render = async () => {
+    const [b, list] = await Promise.all([api('/budget'), api('/meetings')]);
+    const r = b.usd_vnd;
+    const audioSec = list.reduce((a, m) => a + (m.duration_sec || 0), 0);
+    const listSpent = list.reduce((a, m) => a + (m.cost_usd || 0), 0);
+    const perHour = audioSec > 0 ? listSpent / (audioSec / 3600) : 0;
+    document.getElementById('bc').innerHTML = budgetCard(b) + `
+      <div class="card">
+        <div class="row" style="flex-wrap:wrap">
+          <div><div class="muted">Số cuộc họp</div><div class="big" style="font-size:20px">${list.length}</div></div>
+          <div><div class="muted">Tổng thời lượng</div><div class="big" style="font-size:20px">${dur(audioSec)}</div></div>
+          <div><div class="muted">Chi phí TB / giờ họp</div><div class="big" style="font-size:20px">${usd(perHour)}</div></div>
+        </div>
+      </div>
+      <div class="card"><h2>Chi phí theo từng biên bản</h2>
+        <div class="tbl-wrap"><table class="cost">
+          <tr><th>Ngày</th><th>Cuộc họp</th><th>Thời lượng</th><th style="text-align:right">USD</th><th style="text-align:right">VND</th></tr>
+          ${list.map((m) => `<tr class="item" data-id="${esc(m.id)}"><td>${viDate(m.meeting_date)}</td>
+            <td>${esc(m.title || 'Cuộc họp')}${['done', 'failed'].includes(m.status) ? '' : ' <span class="status-run">(đang xử lý)</span>'}</td>
+            <td>${dur(m.duration_sec)}</td><td class="num">${usd(m.cost_usd)}</td><td class="num">${vnd(m.cost_usd, r)}</td></tr>
+            <tr class="detail" id="d-${esc(m.id)}" hidden><td colspan="5"></td></tr>`).join('')}
+          ${b.deleted_spent_usd > 0 ? `<tr><td></td><td class="muted">Các cuộc họp đã xoá</td><td></td>
+            <td class="num">${usd(b.deleted_spent_usd)}</td><td class="num">${vnd(b.deleted_spent_usd, r)}</td></tr>` : ''}
+          <tr class="total"><td></td><td>Tổng cộng</td><td>${dur(audioSec)}</td>
+            <td class="num">${usd(b.spent_usd)}</td><td class="num">${vnd(b.spent_usd, r)}</td></tr>
+        </table></div>
+        <div class="muted" style="margin-top:6px">Bấm vào một dòng để xem chi tiết từng lần gọi API.</div>
+      </div>
+      <div class="card">
+        <h2>Đặt tổng ngân sách (USD)</h2>
+        <input id="nb" inputmode="decimal" placeholder="${b.budget_usd}">
+        <button class="btn secondary" id="setb">Cập nhật ngân sách</button>
+        <div class="muted">Tỷ giá quy đổi: 1 USD = ${Number(r).toLocaleString('vi-VN')} ₫ · Model: ${esc(b.transcribe_model)} / ${esc(b.minutes_model)}</div>
+      </div>`;
+    document.querySelectorAll('tr.item').forEach((tr) => (tr.onclick = async () => {
+      const d = document.getElementById('d-' + tr.dataset.id);
+      if (!d.hidden) { d.hidden = true; return; }
+      d.hidden = false; d.firstElementChild.innerHTML = '<span class="muted">Đang tải…</span>';
+      const m = await api('/meetings/' + tr.dataset.id);
+      d.firstElementChild.innerHTML = (m.cost_detail || []).map((c) =>
+        `<div class="muted">${esc(c.step)} · ${esc(c.model)} · ${(c.audio_tokens || 0).toLocaleString('vi-VN')} token audio, ${(c.text_tokens || 0).toLocaleString('vi-VN')} token chữ, ${(c.output_tokens || 0).toLocaleString('vi-VN')} token ra: <b>${usd(c.usd)}</b></div>`).join('')
+        + `<a href="#/m/${esc(m.id)}">Mở biên bản ›</a>`;
+    }));
     document.getElementById('setb').onclick = async () => {
       const v = parseFloat(document.getElementById('nb').value.replace(',', '.'));
       if (!(v >= 0)) return alert('Số không hợp lệ');
       await api('/budget', { method: 'PUT', body: JSON.stringify({ budget_usd: v }) });
-      toast('Đã cập nhật ngân sách'); showBudget();
+      toast('Đã cập nhật ngân sách'); render();
     };
   };
-  document.getElementById('save').onclick = async () => {
-    localStorage.setItem('token', document.getElementById('tk').value.trim());
-    try { await showBudget(); toast('Kết nối thành công'); setTimeout(() => go(''), 800); }
-    catch (e) { alert('Không kết nối được: ' + e.message); }
-  };
-  if (getToken()) showBudget().catch(() => {});
+  await render();
 }
 
 route();
