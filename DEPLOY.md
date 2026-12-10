@@ -364,12 +364,15 @@ Kiểm tra: mở trang web → **⚙︎ Cài đặt** → dòng Email phải hi�
 3. Ghim ra màn hình chính để dùng như app: nút **Chia sẻ ⬆︎** → **Thêm vào MH chính** → **Thêm**.
 4. Lần đầu bấm **Bắt đầu ghi âm**: Safari hỏi quyền micro → **Cho phép**.
 
-⚠️ **Quan trọng khi họp bằng bản web trên iPhone/iPad:**
-- **Giữ màn hình sáng, không khoá máy, không chuyển sang app khác** — Safari tắt micro khi trang bị ẩn.
-  (Trang tự giữ màn hình luôn sáng; nếu micro bị ngắt, trang báo đỏ và phần đã ghi vẫn được giữ.)
-- Họp dài: **cắm sạc**, bật chế độ **Không làm phiền** để cuộc gọi đến không cắt ngang.
-- Bản ghi được lưu dần vào máy mỗi 5 giây. Lỡ đóng trang hoặc mất mạng → mở lại trang, bản ghi hiện ở mục
-  **"Chưa tải lên"** → bấm **Tải lên & tạo biên bản** (hoặc **Lưu file ghi âm** để giữ bản sao).
+⚠️ **Khi họp bằng bản web trên iPhone/iPad:**
+- Nên **để trang mở suốt buổi họp**: trang tự giữ màn hình luôn sáng, họp dài thì **cắm sạc**, bật **Không làm phiền**.
+- Lỡ **chuyển app / khoá máy**: Safari tắt micro. Khi bạn quay lại trang, trang **tự ghi tiếp** (nếu Safari không cho,
+  bấm nút **▶ Bật lại micro & ghi tiếp**). Khoảng bị mất được **đánh dấu ⚠ trong biên bản** (thời điểm + thời lượng).
+- Bản ghi được **tải lên máy chủ mỗi 5 phút** trong lúc họp → mất mạng, hết pin, đóng nhầm trang chỉ mất tối đa vài giây.
+  Mở lại trang → mục **"Chưa tạo biên bản"** → **Tải lên & tạo biên bản**.
+- **Cần ghi cả khi khoá máy?** Dùng app **Ghi âm** (Voice Memos) có sẵn của iOS, xong cuộc họp:
+  bản ghi → **⋯** → **Lưu vào Tệp** → mở trang web → **⬆︎ Tải file ghi âm lên** → chọn file → **Tải lên & tạo biên bản**.
+  (Nhận m4a, mp3, wav, webm, ogg, aac…; tối đa 300 MB ≈ 10 giờ ghi âm của app Ghi âm.)
 
 ---
 
@@ -405,3 +408,45 @@ Màn hình chính có 2 thẻ:
 Có 2 lựa chọn — dùng cái nào cũng được, dữ liệu chung một server:
 - **Bản web** như trên (Chrome → menu ⋮ → **Thêm vào màn hình chính**). Cũng phải giữ màn hình sáng khi họp.
 - **App Android** (đã build ở Bước 12A) — ưu điểm: **vẫn ghi âm khi khoá màn hình**.
+
+---
+---
+
+# PHẦN 4 — Cập nhật bản sửa lỗi (Gemini 503 & micro iPad bị ngắt)
+
+## Bước 19 — Cập nhật server trên VPS
+
+Đăng nhập VPS (Bước 1), rồi dán:
+
+```
+cd /opt/trolycuochop && git pull && cd server && docker compose up -d --build && sleep 5 && curl -s http://127.0.0.1:8088/health
+```
+
+✅ Thấy `{"ok":true}` là xong. Dữ liệu cũ giữ nguyên (cơ sở dữ liệu tự nâng cấp).
+
+Trên iPad/iPhone: **đóng hẳn trang web rồi mở lại** (hoặc kéo xuống để tải lại) để nhận giao diện mới —
+màn hình chính phải có nút **⬆︎ Tải file ghi âm lên**.
+
+## Bước 20 — Làm lại biên bản họp bị lỗi
+
+Mở cuộc họp bị **Lỗi** → bấm **Thử lại**. File ghi âm vẫn còn trên server nên không cần ghi lại.
+(Từ bản này trở đi, khi lỗi giữa chừng, **Thử lại** chỉ làm lại đoạn bị lỗi — các đoạn đã xong được giữ.)
+
+## Bản sửa lỗi này làm gì
+
+| Tình huống | Cách xử lý mới |
+|---|---|
+| Gemini báo **503 / 429 / 500** (quá tải, giới hạn tốc độ) | Tự thử lại **6 lần**, chờ tăng dần 10s → 20s → 40s → 80s → 160s → 180s. Màn hình biên bản hiện "Gemini đang bận, thử lại sau …" |
+| Vẫn lỗi sau 6 lần | Tự chuyển sang **model dự phòng Flash-Lite** (chép lời: `gemini-3.1-flash-lite`, soạn biên bản: `gemini-3.5-flash-lite`) |
+| Dự phòng cũng lỗi | Báo **Lỗi**, giữ kết quả các đoạn đã xong ("Đã lưu 1/2 đoạn") — bấm **Thử lại** để làm tiếp đúng đoạn còn thiếu |
+| Lỗi không tạm thời (sai API key, hết quota…) | Báo lỗi ngay, không chờ vô ích |
+| File ghi âm | Giữ trên server cả khi lỗi; file tạm chỉ xoá khi biên bản tạo thành công |
+
+**Tuỳ chọn** (thêm vào `.env` trên VPS rồi `docker compose up -d`):
+
+```
+cd /opt/trolycuochop/server && sed -i "/^CHUNK_MINUTES=/d" .env && echo "CHUNK_MINUTES=15" >> .env && docker compose up -d
+```
+
+- `CHUNK_MINUTES=15` — độ dài mỗi đoạn gửi Gemini (mặc định 20). Đoạn ngắn hơn → lỗi một đoạn thì làm lại ít hơn.
+- `TRANSCRIBE_FALLBACK_MODEL=` / `MINUTES_FALLBACK_MODEL=` — đổi model dự phòng (để trống = tắt dự phòng).

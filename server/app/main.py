@@ -1,4 +1,6 @@
 import hmac
+import re
+import threading
 import logging
 import shutil
 import uuid
@@ -61,18 +63,104 @@ def create_meeting(
     if status["remaining_usd"] <= 0:
         raise HTTPException(402, "Đã hết ngân sách. Hãy tăng ngân sách trong phần Cài đặt.")
     mid = uuid.uuid4().hex[:12]
-    ext = Path(audio.filename or "a.m4a").suffix or ".m4a"
-    path = config.AUDIO_DIR / f"{mid}{ext}"
-    with path.open("wb") as f:
-        shutil.copyfileobj(audio.file, f)
-    names = [p.strip() for p in participants.replace("\n", ",").split(",") if p.strip()]
+    path = config.AUDIO_DIR / f"{mid}{_ext(audio.filename)}"
+    _save_upload(audio, path)
     db.create_meeting(
-        id=mid, title=title.strip(), meeting_date=meeting_date or date.today().isoformat(),
-        participants=names, audio_path=str(path), status="queued", progress="Đang chờ xử lý",
-        cost_usd=0, cost_detail=[],
+        id=mid, title=title.strip(), meeting_date=_date(meeting_date),
+        participants=_names(participants), audio_path=str(path), status="queued", progress="Đang chờ xử lý",
+        cost_usd=0, cost_detail=[], segments=[{"seq": 1, "path": str(path), "gap_before_sec": 0}],
     )
     pipeline.submit(pipeline.process, mid)
     return {"id": mid}
+
+
+def _ext(filename: str | None) -> str:
+    ext = Path(filename or "").suffix.lower()
+    return ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else ".m4a"
+
+
+def _names(participants: str) -> list[str]:
+    return [p.strip() for p in participants.replace("\n", ",").split(",") if p.strip()]
+
+
+def _date(s: str) -> str:
+    try:
+        return date.fromisoformat(s.strip()[:10]).isoformat()
+    except ValueError:
+        return date.today().isoformat()
+
+
+def _save_upload(upload: UploadFile, path: Path):
+    tmp = path.with_suffix(path.suffix + ".part")
+    with tmp.open("wb") as f:
+        shutil.copyfileobj(upload.file, f)
+    if tmp.stat().st_size == 0:
+        tmp.unlink()
+        raise HTTPException(400, "File ghi âm rỗng")
+    tmp.replace(path)
+
+
+# ------------------------------------------------------------ ghi âm trực tiếp, tải lên từng đoạn ~5 phút
+_seg_lock = threading.Lock()
+
+
+class SessionIn(BaseModel):
+    title: str = ""
+    participants: str = ""
+    meeting_date: str = ""
+
+
+@app.post("/sessions", dependencies=[Depends(auth)])
+def create_session(body: SessionIn):
+    if pipeline.budget_status()["remaining_usd"] <= 0:
+        raise HTTPException(402, "Đã hết ngân sách. Hãy tăng ngân sách trong phần Quản trị ngân sách.")
+    mid = uuid.uuid4().hex[:12]
+    (config.AUDIO_DIR / mid).mkdir(parents=True, exist_ok=True)
+    db.create_meeting(
+        id=mid, title=body.title.strip(), meeting_date=_date(body.meeting_date), participants=_names(body.participants),
+        audio_path=str(config.AUDIO_DIR / mid), status="recording", progress="Đang ghi âm",
+        cost_usd=0, cost_detail=[], segments=[],
+    )
+    return {"id": mid}
+
+
+@app.put("/sessions/{mid}/segments/{seq}", dependencies=[Depends(auth)])
+def upload_segment(mid: str, seq: int, audio: UploadFile = File(...), gap_before_sec: float = Form(0),
+                   offset_sec: float = Form(0)):
+    m = _get(mid)
+    if m["status"] != "recording":
+        raise HTTPException(409, "Cuộc họp đã kết thúc ghi âm")
+    if not 1 <= seq <= 10000:
+        raise HTTPException(400, "Số thứ tự đoạn không hợp lệ")
+    path = config.AUDIO_DIR / mid / f"seg_{seq:04d}{_ext(audio.filename)}"
+    _save_upload(audio, path)  # gửi lại cùng seq = ghi đè (an toàn khi mạng chập chờn)
+    with _seg_lock:
+        segs = [x for x in (db.get_meeting(mid).get("segments") or []) if x["seq"] != seq]
+        segs.append({"seq": seq, "path": str(path), "gap_before_sec": max(0.0, gap_before_sec),
+                     "offset_sec": offset_sec})
+        db.update_meeting(mid, segments=sorted(segs, key=lambda x: x["seq"]))
+    return {"ok": True, "seq": seq}
+
+
+class FinishIn(BaseModel):
+    seqs: list[int] | None = None  # các đoạn máy đã ghi; thiếu đoạn nào thì báo lại để gửi bù
+    force: bool = False            # kết thúc với những đoạn server đang có
+
+
+@app.post("/sessions/{mid}/finish", dependencies=[Depends(auth)])
+def finish_session(mid: str, body: FinishIn):
+    m = _get(mid)
+    if m["status"] != "recording":
+        return {"ok": True, "id": mid}  # đã kết thúc rồi (gọi lại khi mạng chập chờn)
+    have = {x["seq"] for x in m.get("segments") or []}
+    missing = sorted(set(body.seqs or []) - have)
+    if missing and not body.force:
+        raise HTTPException(409, {"message": "Còn đoạn chưa tải lên", "missing": missing})
+    if not have:
+        raise HTTPException(400, "Chưa có đoạn ghi âm nào trên server")
+    db.update_meeting(mid, status="queued", progress="Đang chờ xử lý")
+    pipeline.submit(pipeline.process, mid)
+    return {"ok": True, "id": mid}
 
 
 @app.get("/meetings", dependencies=[Depends(auth)])
@@ -92,6 +180,10 @@ def get_meeting(mid: str):
     m = _get(mid)
     m.pop("audio_path", None)
     m["copyright"] = export.copyright_line(m)
+    m["gaps"] = (m.get("chunks") or {}).get("gaps") or []
+    m["segments_uploaded"] = len(m.get("segments") or [])
+    for f in ("chunks", "segments"):
+        m.pop(f, None)
     return m
 
 
@@ -140,7 +232,14 @@ def delete(mid: str):
     if m["status"] in ("queued", "transcribing", "writing"):
         raise HTTPException(409, "Đang xử lý, không xoá được")
     db.add_deleted_spent(m.get("cost_usd") or 0)
-    Path(m["audio_path"]).unlink(missing_ok=True)
+    for seg in m.get("segments") or []:
+        Path(seg["path"]).unlink(missing_ok=True)
+    p = Path(m["audio_path"] or "")
+    if p.is_dir():
+        shutil.rmtree(p, ignore_errors=True)
+    elif m["audio_path"]:
+        p.unlink(missing_ok=True)
+    shutil.rmtree(pipeline.work_dir(mid), ignore_errors=True)
     db.delete_meeting(mid)
     return {"ok": True}
 

@@ -18,7 +18,7 @@ const dur = (sec) => { sec = Math.floor(sec || 0); const h = Math.floor(sec / 36
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`; };
 const viDate = (iso) => { const [y, m, d] = String(iso || '').slice(0, 10).split('-'); return d ? `${d}/${m}/${y}` : iso || ''; };
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-const STATUS = { queued: 'Đang chờ', transcribing: 'Đang chép lời', writing: 'Đang soạn biên bản', done: 'Hoàn tất', failed: 'Lỗi' };
+const STATUS = { recording: 'Đang ghi âm', queued: 'Đang chờ', transcribing: 'Đang chép lời', writing: 'Đang soạn biên bản', done: 'Hoàn tất', failed: 'Lỗi' };
 const go = (r) => { location.hash = '#/' + r; };
 
 function toast(msg, ms = 3000) {
@@ -37,41 +37,52 @@ async function api(path, opts = {}) {
   });
   if (res.status === 401) { go('settings'); throw new Error('Sai hoặc chưa nhập mã truy cập.'); }
   if (!res.ok) {
-    let msg = 'Lỗi ' + res.status;
-    try { msg = (await res.json()).detail || msg; } catch {}
-    throw new Error(msg);
+    let detail = null;
+    try { detail = (await res.json()).detail; } catch {}
+    const err = new Error((detail && (detail.message || (typeof detail === 'string' ? detail : ''))) || 'Lỗi ' + res.status);
+    err.status = res.status; err.detail = detail;
+    throw err;
   }
   const ct = res.headers.get('content-type') || '';
   return ct.includes('json') ? res.json() : res;
 }
 
-function uploadAudio(blob, filename, fields, onProgress) {
+// Tải file lên kèm tiến độ (fetch không báo được tiến độ upload)
+function xhrUpload(method, url, fields, blob, filename, onProgress) {
   return new Promise((resolve, reject) => {
     const fd = new FormData();
     Object.entries(fields).forEach(([k, v]) => fd.append(k, v));
     fd.append('audio', blob, filename);
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/meetings');
+    xhr.open(method, url);
     xhr.setRequestHeader('Authorization', 'Bearer ' + getToken());
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(Math.round((e.loaded / e.total) * 100));
     xhr.onload = () => {
       let body = {};
       try { body = JSON.parse(xhr.responseText); } catch {}
-      if (xhr.status >= 200 && xhr.status < 300) resolve(body);
-      else reject(new Error(body.detail || 'Tải lên lỗi ' + xhr.status));
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(body);
+      const d = body.detail;
+      const err = new Error((d && (d.message || (typeof d === 'string' ? d : ''))) || 'Tải lên lỗi ' + xhr.status);
+      err.status = xhr.status;
+      reject(err);
     };
     xhr.onerror = () => reject(new Error('Mất kết nối mạng'));
+    xhr.ontimeout = () => reject(new Error('Hết thời gian chờ mạng'));
     xhr.send(fd);
   });
 }
+const uploadAudio = (blob, filename, fields, onProgress) => xhrUpload('POST', '/meetings', fields, blob, filename, onProgress);
 
 // ------------------------------------------------------------------ IndexedDB (lưu bản ghi trên máy)
 const idb = new Promise((resolve, reject) => {
-  const req = indexedDB.open('bienban', 1);
-  req.onupgradeneeded = () => {
+  const req = indexedDB.open('bienban', 2);
+  req.onupgradeneeded = (e) => {
     const db = req.result;
-    db.createObjectStore('recs', { keyPath: 'recId' });
-    db.createObjectStore('chunks', { autoIncrement: true }).createIndex('recId', 'recId');
+    if (e.oldVersion < 1) {
+      db.createObjectStore('recs', { keyPath: 'recId' });
+      db.createObjectStore('chunks', { autoIncrement: true }).createIndex('recId', 'recId');
+    }
+    if (e.oldVersion < 2) req.transaction.objectStore('chunks').createIndex('recSeq', ['recId', 'seq']);
   };
   req.onsuccess = () => resolve(req.result);
   req.onerror = () => reject(req.error);
@@ -90,13 +101,21 @@ async function tx(stores, mode, fn) {
 const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 
 const recs = {
-  put: (rec) => tx(['recs'], 'readwrite', (t) => { t.objectStore('recs').put(rec); }),
+  put: (rec) => tx(['recs'], 'readwrite', (t) => { t.objectStore('recs').put(JSON.parse(JSON.stringify(rec))); }),
   all: () => tx(['recs'], 'readonly', (t) => reqP(t.objectStore('recs').getAll())),
-  addChunk: (recId, blob) => tx(['chunks'], 'readwrite', (t) => { t.objectStore('chunks').add({ recId, blob }); }),
-  async blob(rec) {
+  addChunk: (recId, seq, blob) => tx(['chunks'], 'readwrite', (t) => { t.objectStore('chunks').add({ recId, seq, blob }); }),
+  async blob(rec) { // bản ghi kiểu cũ (một file)
     const chunks = await tx(['chunks'], 'readonly', (t) => reqP(t.objectStore('chunks').index('recId').getAll(rec.recId)));
     return new Blob(chunks.map((c) => c.blob), { type: rec.mime });
   },
+  async segBlob(rec, seq) {
+    const chunks = await tx(['chunks'], 'readonly', (t) => reqP(t.objectStore('chunks').index('recSeq').getAll([rec.recId, seq])));
+    return new Blob(chunks.map((c) => c.blob), { type: rec.mime });
+  },
+  dropSeg: (recId, seq) => tx(['chunks'], 'readwrite', async (t) => {
+    const keys = await reqP(t.objectStore('chunks').index('recSeq').getAllKeys([recId, seq]));
+    keys.forEach((k) => t.objectStore('chunks').delete(k));
+  }),
   remove: (recId) => tx(['recs', 'chunks'], 'readwrite', async (t) => {
     t.objectStore('recs').delete(recId);
     const keys = await reqP(t.objectStore('chunks').index('recId').getAllKeys(recId));
@@ -122,6 +141,7 @@ async function route() {
     if (!getToken() && h !== 'settings') return go('settings');
     if (h === '') await home();
     else if (h === 'record') await recordScreen();
+    else if (h === 'upload') await uploadScreen();
     else if (h === 'settings') await settings();
     else if (h === 'budget') await budgetScreen();
     else if (h.startsWith('m/')) await meeting(h.slice(2));
@@ -152,9 +172,11 @@ function budgetCard(b) {
 async function home() {
   $title.textContent = 'Trợ lý cuộc họp';
   $view.innerHTML = tabs('meetings') + `<button class="btn danger" id="rec">●&nbsp; Bắt đầu ghi âm cuộc họp</button>
+    <button class="btn secondary" id="upl">⬆︎&nbsp; Tải file ghi âm lên (m4a, mp3, wav…)</button>
     <div id="pending"></div>
     <h2 style="margin-top:16px">Cuộc họp gần đây</h2><div id="list"><div class="spinner"></div></div>`;
   document.getElementById('rec').onclick = () => go('record');
+  document.getElementById('upl').onclick = () => go('upload');
   await renderPending();
 
   const load = async () => {
@@ -178,31 +200,47 @@ async function home() {
 
 async function renderPending() {
   const box = document.getElementById('pending');
+  if (!box) return;
   const list = (await recs.all()).filter((r) => r.recId !== activeRecId);
-  box.innerHTML = list.map((r) => `<div class="card notice" data-id="${r.recId}">
-      <h2>Chưa tải lên: ${esc(r.title || 'Cuộc họp')}</h2>
-      <div class="muted">${viDate(r.date)} · ${dur(r.durationSec)}${r.status === 'recording' ? ' · (bị ngắt khi đang ghi)' : ''}</div>
+  box.innerHTML = list.map((r) => {
+    const live = r.kind === 'live';
+    const segs = live ? r.segments.filter((x) => !x.empty) : [];
+    const up = segs.filter((x) => x.uploaded).length;
+    return `<div class="card notice" data-id="${r.recId}">
+      <h2>Chưa tạo biên bản: ${esc(r.title || 'Cuộc họp')}</h2>
+      <div class="muted">${viDate(r.date)} · ${dur(live ? r.activeSec : r.durationSec)}
+        ${r.status === 'recording' ? ' · bị ngắt khi đang ghi' : ''}
+        ${live ? ` · đã lưu lên máy chủ ${up}/${segs.length} đoạn` : ''}</div>
       <div class="muted up-progress"></div>
       <button class="btn up">Tải lên &amp; tạo biên bản</button>
       <div class="row"><button class="btn secondary dl">Lưu file ghi âm</button><button class="btn secondary del">Xoá</button></div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   box.querySelectorAll('.card').forEach((card) => {
     const r = list.find((x) => x.recId === card.dataset.id);
+    const $p = card.querySelector('.up-progress');
     card.querySelector('.up').onclick = async (e) => {
       e.target.disabled = true;
       try {
-        const id = await uploadRec(r, (p) => (card.querySelector('.up-progress').textContent = `Đang tải lên… ${p}%`));
+        const id = r.kind === 'live'
+          ? await finishLive(r, (t) => ($p.textContent = t))
+          : await uploadRec(r, (p) => ($p.textContent = `Đang tải lên… ${p}%`));
         go('m/' + id);
-      } catch (err) { alert('Tải lên thất bại: ' + err.message); e.target.disabled = false; }
+      } catch (err) { alert('Chưa tải lên được: ' + err.message); e.target.disabled = false; }
     };
-    card.querySelector('.dl').onclick = async () => downloadBlob(await recs.blob(r), `ghi-am-${r.date}.${r.ext}`);
+    card.querySelector('.dl').onclick = async () => {
+      if (r.kind !== 'live') return downloadBlob(await recs.blob(r), `ghi-am-${r.date}.${r.ext}`);
+      const left = r.segments.filter((x) => !x.uploaded);
+      if (!left.length) return toast('Các đoạn đã nằm trên máy chủ, trên máy không còn bản nào.');
+      for (const sg of left) downloadBlob(await recs.segBlob(r, sg.seq), `ghi-am-${r.date}-doan-${sg.seq}.${r.ext}`);
+    };
     card.querySelector('.del').onclick = async () => {
-      if (confirm('Xoá bản ghi này khỏi máy? Không thể khôi phục.')) { await recs.remove(r.recId); renderPending(); }
+      if (confirm('Xoá bản ghi này khỏi máy? Phần chưa tải lên sẽ mất vĩnh viễn.')) { await recs.remove(r.recId); renderPending(); }
     };
   });
 }
 
-async function uploadRec(r, onProgress) {
+async function uploadRec(r, onProgress) { // bản ghi kiểu cũ (một file)
   const blob = await recs.blob(r);
   if (!blob.size) throw new Error('Bản ghi rỗng');
   const { id } = await uploadAudio(blob, `rec.${r.ext}`,
@@ -211,7 +249,55 @@ async function uploadRec(r, onProgress) {
   return id;
 }
 
-// ------------------------------------------------------------------ màn hình: ghi âm
+// ------------------------------------------------------------------ màn hình: tải file ghi âm có sẵn lên
+async function uploadScreen() {
+  $title.textContent = 'Tải file ghi âm lên';
+  $view.innerHTML = `<div class="card">
+      <label>File ghi âm (m4a, mp3, wav, webm, ogg, aac…)</label>
+      <input id="file" type="file" accept="audio/*,.m4a,.mp3,.wav,.webm,.ogg,.oga,.aac,.caf,.mp4,.3gp,.amr,.flac">
+      <div class="muted" id="finfo" style="margin:-6px 0 12px"></div>
+      <label>Chủ đề cuộc họp (không bắt buộc)</label>
+      <input id="t" placeholder="VD: Họp kế hoạch Q1">
+      <label>Người tham dự — giúp AI nhận đúng tên (không bắt buộc)</label>
+      <textarea id="p" placeholder="VD: Anh Minh (PM), Chị Lan (Kế toán), Tuấn"></textarea>
+      <label>Ngày họp</label>
+      <input id="d" type="date" value="${todayIso()}">
+      <div class="bar" id="bar" hidden><div id="barIn" style="width:0;background:var(--primary)"></div></div>
+      <button class="btn" id="go" disabled>Tải lên &amp; tạo biên bản</button>
+    </div>
+    <div class="card muted"><b>Ghi âm bằng app Ghi âm (Voice Memos) của iPhone/iPad</b> — vẫn ghi khi khoá màn hình:
+      mở bản ghi → <b>⋯</b> → <b>Lưu vào Tệp</b> → quay lại đây, bấm chọn file ở trên → <b>Duyệt</b> → chọn file vừa lưu.</div>`;
+  const $f = document.getElementById('file'), $go = document.getElementById('go');
+  $f.onchange = () => {
+    const f = $f.files[0];
+    document.getElementById('finfo').textContent = f ? `${f.name} · ${(f.size / 1048576).toFixed(1)} MB` : '';
+    $go.disabled = !f;
+    if (f && f.size > 300 * 1048576) toast('File lớn hơn 300 MB — máy chủ có thể từ chối.', 5000);
+    if (f && !document.getElementById('t').value) document.getElementById('t').value = f.name.replace(/\.[^.]+$/, '');
+  };
+  $go.onclick = async () => {
+    const f = $f.files[0];
+    if (!f) return;
+    $go.disabled = true; document.getElementById('bar').hidden = false;
+    try {
+      const { id } = await uploadAudio(f, f.name, {
+        title: document.getElementById('t').value.trim(),
+        participants: document.getElementById('p').value.trim(),
+        meeting_date: document.getElementById('d').value || todayIso(),
+      }, (pc) => { $go.textContent = `Đang tải lên… ${pc}%`; document.getElementById('barIn').style.width = pc + '%'; });
+      location.replace('#/m/' + id);
+    } catch (e) {
+      alert('Tải lên thất bại: ' + e.message);
+      $go.disabled = false; $go.textContent = 'Tải lên & tạo biên bản';
+    }
+  };
+}
+
+// ------------------------------------------------------------------ màn hình: ghi âm trực tiếp
+// Ghi thành từng đoạn ~5 phút; đoạn nào xong là tải lên máy chủ ngay (mất máy/mất mạng cũng chỉ mất tối đa vài giây).
+// iPhone/iPad: Safari tắt micro khi chuyển app -> khi quay lại tự ghi tiếp và đánh dấu khoảng bị mất.
+const SEGMENT_SEC = Number(localStorage.getItem('segSec')) || 300; // segSec: chỉ dùng khi kiểm thử
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let activeRecId = null;
 
 function pickMime() {
@@ -220,10 +306,72 @@ function pickMime() {
   return { mime: '', ext: 'webm' };
 }
 
+const getMic = () => navigator.mediaDevices.getUserMedia({
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+});
+
+async function ensureSession(rec) {
+  if (rec.meetingId) return rec.meetingId;
+  const { id } = await api('/sessions', { method: 'POST',
+    body: JSON.stringify({ title: rec.title, participants: rec.participants, meeting_date: rec.date }) });
+  rec.meetingId = id;
+  await recs.put(rec);
+  return id;
+}
+
+// Gửi các đoạn đã ghi xong (theo thứ tự) lên máy chủ. Ném lỗi nếu mất mạng — gọi lại sau là gửi tiếp.
+async function uploadSegments(rec, onStatus) {
+  await ensureSession(rec);
+  for (const sg of rec.segments) {
+    if (!sg.closed || sg.uploaded) continue;
+    const blob = await recs.segBlob(rec, sg.seq);
+    if (!blob.size) { // đoạn rỗng: dồn khoảng mất ghi âm sang đoạn kế tiếp
+      sg.uploaded = true; sg.empty = true; rec.carryGap = (rec.carryGap || 0) + (sg.gap || 0);
+      await recs.put(rec);
+      continue;
+    }
+    const gap = (sg.gap || 0) + (rec.carryGap || 0);
+    onStatus && onStatus(`Đang tải đoạn ${sg.seq} lên máy chủ…`);
+    await xhrUpload('PUT', `/sessions/${rec.meetingId}/segments/${sg.seq}`,
+      { gap_before_sec: gap.toFixed(1), offset_sec: (sg.offset || 0).toFixed(1) }, blob, `seg.${rec.ext}`);
+    sg.uploaded = true; rec.carryGap = 0;
+    await recs.put(rec);
+    await recs.dropSeg(rec.recId, sg.seq); // đã an toàn trên máy chủ -> giải phóng bộ nhớ máy
+    onStatus && onStatus();
+  }
+}
+
+// Kết thúc: gửi nốt các đoạn còn lại rồi yêu cầu máy chủ tạo biên bản. Dùng cả khi khôi phục bản ghi bị ngắt.
+async function finishLive(rec, onStatus) {
+  rec.segments.forEach((x) => { x.closed = true; }); // dữ liệu trên máy là tất cả những gì còn lại
+  rec.status = 'finishing';
+  await recs.put(rec);
+  for (let i = 0; ; i++) {
+    try { await uploadSegments(rec, onStatus); break; } catch (e) {
+      if (i >= 4) throw e;
+      onStatus && onStatus(`Mạng lỗi (${e.message}), thử lại…`);
+      await new Promise((r) => setTimeout(r, 3000 * (i + 1)));
+    }
+  }
+  const seqs = rec.segments.filter((x) => x.uploaded && !x.empty).map((x) => x.seq);
+  if (!seqs.length) throw new Error('Bản ghi rỗng — không có âm thanh nào được ghi.');
+  onStatus && onStatus('Đang yêu cầu tạo biên bản…');
+  try {
+    await api(`/sessions/${rec.meetingId}/finish`, { method: 'POST', body: JSON.stringify({ seqs }) });
+  } catch (e) {
+    if (e.status !== 409) throw e;
+    // Máy chủ thiếu đoạn mà máy đã xoá -> tạo biên bản với những gì máy chủ đang có
+    await api(`/sessions/${rec.meetingId}/finish`, { method: 'POST', body: JSON.stringify({ seqs, force: true }) });
+  }
+  await recs.remove(rec.recId);
+  return rec.meetingId;
+}
+
 async function recordScreen() {
   $title.textContent = 'Ghi âm cuộc họp';
   if (!window.MediaRecorder || !navigator.mediaDevices) {
-    $view.innerHTML = `<div class="card err">Trình duyệt này không hỗ trợ ghi âm. Trên iPhone/iPad hãy dùng Safari (iOS 14.5 trở lên).</div>`;
+    $view.innerHTML = `<div class="card err">Trình duyệt này không hỗ trợ ghi âm. Trên iPhone/iPad hãy dùng Safari (iOS 14.5 trở lên),
+      hoặc dùng nút <a href="#/upload">Tải file ghi âm lên</a>.</div>`;
     return;
   }
   $view.innerHTML = `<div class="card">
@@ -234,105 +382,217 @@ async function recordScreen() {
       <div class="muted" style="margin-bottom:12px">Mẹo: đề nghị mọi người tự giới thiệu tên ở đầu buổi họp.</div>
       <button class="btn danger" id="start">●&nbsp; Bắt đầu ghi âm</button>
     </div>
-    <div class="card notice muted"><b>Lưu ý trên iPhone/iPad:</b> giữ màn hình sáng và để trang này mở trong suốt cuộc họp
-    (không khoá máy, không chuyển sang app khác) — Safari sẽ dừng micro nếu trang bị ẩn. Nên cắm sạc khi họp lâu.</div>`;
+    <div class="card notice muted"><b>Trên iPhone/iPad:</b> nên để trang này mở suốt buổi họp. Nếu lỡ chuyển app hoặc khoá máy,
+      Safari sẽ tắt micro; khi bạn quay lại, trang <b>tự ghi tiếp</b> và đánh dấu khoảng bị mất trong biên bản.
+      Phần đã ghi được tải lên máy chủ mỗi 5 phút nên không bị mất.<br>
+      Cần ghi khi khoá máy? Dùng app <b>Ghi âm</b> của iOS rồi <a href="#/upload">tải file lên</a>.</div>`;
   document.getElementById('start').onclick = () =>
     startRecording(document.getElementById('t').value.trim(), document.getElementById('p').value.trim());
 }
 
 async function startRecording(title, participants) {
   let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
-  } catch (e) {
+  try { stream = await getMic(); } catch (e) {
     alert('Không truy cập được micro. Hãy cho phép quyền Micro cho trang này (Safari: biểu tượng "Aa" → Cài đặt trang web).');
     return;
   }
   const { mime, ext } = pickMime();
-  const recorder = new MediaRecorder(stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32000 });
-  const rec = { recId: Date.now().toString(36), title, participants, date: todayIso(), mime: recorder.mimeType || mime,
-    ext, durationSec: 0, status: 'recording', startedAt: new Date().toISOString() };
+  const rec = { recId: Date.now().toString(36), kind: 'live', meetingId: null, title, participants, date: todayIso(),
+    mime, ext, status: 'recording', segments: [], gaps: [], activeSec: 0, lostSec: 0, carryGap: 0,
+    startedAt: new Date().toISOString() };
   activeRecId = rec.recId;
   await recs.put(rec);
+  ensureSession(rec).catch(() => {}); // tạo phiên trên máy chủ ngay (mất mạng thì tạo sau)
 
-  let elapsed = 0, lastTick = Date.now(), paused = false, wakeLock = null, stopped = false;
-  const writes = [];
-  recorder.ondataavailable = (e) => { if (e.data && e.data.size) writes.push(recs.addChunk(rec.recId, e.data)); };
-
-  const lock = async () => { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} };
-  const onVis = () => { if (document.visibilityState === 'visible' && !stopped) lock(); };
-  document.addEventListener('visibilitychange', onVis);
-  const onUnload = (e) => { if (!stopped) { e.preventDefault(); e.returnValue = ''; } };
-  addEventListener('beforeunload', onUnload);
-  await lock();
   const $gear = document.getElementById('gear');
   $back.hidden = true; $gear.hidden = true; // không rời màn hình khi đang ghi
 
-  recorder.start(5000); // cứ 5 giây lưu một đoạn vào máy
-
-  $view.innerHTML = `<div class="card center" style="padding:32px 16px">
+  $view.innerHTML = `<div class="card center" style="padding:28px 16px">
       <div id="st" class="rec-dot">● ĐANG GHI ÂM</div>
       <div class="timer" id="tm">00:00</div>
       <div>${esc(title)}</div>
-      <div class="muted" id="warn" style="margin-top:8px">Giữ màn hình sáng, không chuyển app.</div>
+      <div class="muted" id="up" style="margin-top:8px">Chưa có đoạn nào tải lên</div>
+      <div class="muted" id="wl"></div>
     </div>
+    <div id="warn"></div>
+    <button class="btn" id="resume" hidden>▶&nbsp; Bật lại micro &amp; ghi tiếp</button>
     <button class="btn secondary" id="pause">Tạm dừng</button>
     <button class="btn danger" id="stop">■&nbsp; Kết thúc &amp; tạo biên bản</button>`;
-  const $tm = document.getElementById('tm'), $st = document.getElementById('st');
+  const $ = (id) => document.getElementById(id);
 
+  const L = {
+    stream, mr: null, paused: false, stopped: false, interruptedAt: null, hiddenAt: null,
+    segActive: 0, closing: [], pumping: false, pumpTimer: null, wakeLock: null, lastTick: Date.now(),
+  };
+  const timeline = () => rec.activeSec + rec.lostSec;
+
+  const showUp = (msg) => {
+    const segs = rec.segments.filter((x) => !x.empty);
+    const up = segs.filter((x) => x.uploaded).length;
+    $('up').textContent = msg || `Đã lưu lên máy chủ: ${up} đoạn · đoạn đang ghi: ${dur(L.segActive)} / ${dur(SEGMENT_SEC)}`;
+  };
+  const showGaps = () => {
+    $('warn').innerHTML = rec.gaps.length ? `<div class="card notice">${rec.gaps.map((g) =>
+      `<div>⚠ Mất ghi âm <b>${dur(g.sec)}</b> tại phút ${dur(g.at)} (micro bị ngắt) — đã đánh dấu trong biên bản.</div>`).join('')}</div>` : '';
+  };
+
+  // ---- giữ màn hình sáng
+  const lock = async () => {
+    if (!('wakeLock' in navigator)) { $('wl').textContent = 'Không tự giữ được màn hình sáng — hãy tắt Tự động khoá trong Cài đặt.'; return; }
+    try {
+      L.wakeLock = await navigator.wakeLock.request('screen');
+      $('wl').textContent = '☀︎ Màn hình luôn sáng trong lúc ghi';
+      L.wakeLock.addEventListener('release', () => { if (!L.stopped && document.visibilityState === 'visible') lock(); });
+    } catch { $('wl').textContent = 'Không giữ được màn hình sáng — hãy tắt Tự động khoá trong Cài đặt.'; }
+  };
+
+  // ---- tải các đoạn đã xong lên máy chủ (chạy nền, tự thử lại)
+  const pump = async (delay = 0) => {
+    if (L.pumping) return;
+    L.pumping = true;
+    try { await uploadSegments(rec, showUp); showUp(); delay = 0; } catch (e) {
+      delay = Math.min(60000, Math.max(5000, delay * 2));
+      showUp(`Chưa tải lên được (${e.message}) — sẽ thử lại sau ${Math.round(delay / 1000)}s. Bản ghi vẫn an toàn trên máy.`);
+      clearTimeout(L.pumpTimer);
+      L.pumpTimer = setTimeout(() => !L.stopped && pump(delay), delay);
+    } finally { L.pumping = false; }
+  };
+
+  // ---- mở một đoạn ghi mới
+  const attachTrack = () => {
+    const tr = L.stream.getAudioTracks()[0];
+    tr.onended = () => interrupt(L.hiddenAt || Date.now());
+    tr.onmute = () => { if (document.visibilityState === 'visible') interrupt(Date.now()); };
+    tr.onunmute = () => { if (L.interruptedAt && document.visibilityState === 'visible') resume(); };
+  };
+  const openSegment = (gap) => {
+    const seq = (rec.segments.length ? rec.segments[rec.segments.length - 1].seq : 0) + 1;
+    const sg = { seq, offset: timeline(), gap, closed: false, uploaded: false };
+    rec.segments.push(sg);
+    recs.put(rec);
+    const mr = new MediaRecorder(L.stream, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 32000 });
+    const writes = [];
+    mr.ondataavailable = (e) => { if (e.data && e.data.size) writes.push(recs.addChunk(rec.recId, seq, e.data)); };
+    const closed = new Promise((resolve) => {
+      mr.onstop = async () => { await Promise.all(writes); sg.closed = true; await recs.put(rec); resolve(); if (!L.stopped) pump(); };
+    });
+    mr.onerror = () => interrupt(Date.now());
+    L.closing.push(closed);
+    mr.start(5000); // cứ 5 giây lưu một mẩu vào máy
+    L.mr = mr; L.segActive = 0;
+  };
+  const closeSegment = () => {
+    if (L.mr && L.mr.state !== 'inactive') L.mr.stop();
+    L.mr = null;
+  };
+
+  // ---- micro bị ngắt / quay lại
+  const interrupt = (at) => {
+    if (L.stopped || L.interruptedAt) return;
+    L.interruptedAt = at;
+    L.wasPaused = L.paused;
+    closeSegment(); // chốt đoạn đang ghi (dữ liệu đã có không mất)
+    $('st').textContent = '⚠ MICRO BỊ NGẮT'; $('st').className = 'err';
+    $('resume').hidden = false;
+  };
+  const resume = async () => {
+    if (L.stopped || !L.interruptedAt) return;
+    const tr = L.stream.getAudioTracks()[0];
+    if (!tr || tr.readyState !== 'live' || tr.muted) {
+      try {
+        const s2 = await getMic();
+        L.stream.getTracks().forEach((t) => t.stop());
+        L.stream = s2; attachTrack();
+      } catch {
+        $('resume').hidden = false; // Safari cần bạn bấm nút để bật lại micro
+        return;
+      }
+    }
+    if (!L.interruptedAt) return;
+    const lost = L.wasPaused ? 0 : Math.max(0, (Date.now() - L.interruptedAt) / 1000);
+    L.interruptedAt = null;
+    $('resume').hidden = true;
+    if (lost >= 1) { rec.gaps.push({ at: timeline(), sec: lost }); rec.lostSec += lost; showGaps(); }
+    if (L.wasPaused) { L.paused = true; setPausedUI(); return; } // đang tạm dừng thì chờ bấm Tiếp tục
+    openSegment(lost >= 1 ? lost : 0);
+    L.lastTick = Date.now();
+    $('st').textContent = '● ĐANG GHI ÂM'; $('st').className = 'rec-dot';
+    if (lost >= 1) toast(`Đã ghi tiếp. Mất ${dur(lost)} ghi âm — đã đánh dấu trong biên bản.`, 5000);
+    lock();
+  };
+
+  const onVis = () => {
+    if (L.stopped) return;
+    if (document.visibilityState === 'hidden') {
+      L.hiddenAt = Date.now();
+      // iOS dừng micro khi trang bị ẩn -> chốt đoạn ngay để giữ trọn phần đã ghi
+      if (IS_IOS) interrupt(L.hiddenAt);
+    } else {
+      const tr = L.stream.getAudioTracks()[0];
+      if (!L.interruptedAt && (!tr || tr.readyState !== 'live' || (L.mr && L.mr.state === 'inactive'))) interrupt(L.hiddenAt || Date.now());
+      L.hiddenAt = null;
+      if (L.interruptedAt) resume(); else lock();
+    }
+  };
+  document.addEventListener('visibilitychange', onVis);
+  const onUnload = (e) => { if (!L.stopped) { e.preventDefault(); e.returnValue = ''; } };
+  addEventListener('beforeunload', onUnload);
+
+  // ---- đồng hồ + xoay đoạn mỗi 5 phút
   const tick = setInterval(() => {
-    const now = Date.now();
-    if (!paused) elapsed += (now - lastTick) / 1000;
-    lastTick = now;
-    $tm.textContent = dur(elapsed);
-    if (Math.floor(elapsed) % 10 === 0) { rec.durationSec = elapsed; recs.put(rec); }
+    const now = Date.now(), dt = (now - L.lastTick) / 1000;
+    L.lastTick = now;
+    if (!L.paused && !L.interruptedAt && L.mr && L.mr.state === 'recording') {
+      rec.activeSec += dt; L.segActive += dt;
+      if (L.segActive >= SEGMENT_SEC) { closeSegment(); openSegment(0); }
+    }
+    $('tm').textContent = dur(rec.activeSec);
+    if (!L.pumping) showUp();
+    if (Math.floor(now / 1000) % 10 === 0) recs.put(rec);
   }, 500);
 
-  stream.getAudioTracks()[0].onended = () => {
-    const w = document.getElementById('warn');
-    if (w && !stopped) { w.className = 'err'; w.textContent = '⚠ Micro bị ngắt (máy khoá/chuyển app?). Phần đã ghi vẫn được lưu — bấm Kết thúc để tạo biên bản.'; }
+  const setPausedUI = () => {
+    $('st').textContent = '❚❚ TẠM DỪNG'; $('st').className = 'status-run'; $('pause').textContent = 'Tiếp tục';
   };
-
-  document.getElementById('pause').onclick = (e) => {
-    paused = !paused;
-    if (paused) { recorder.pause(); $st.textContent = '❚❚ TẠM DỪNG'; $st.className = 'status-run'; e.target.textContent = 'Tiếp tục'; }
-    else { recorder.resume(); $st.textContent = '● ĐANG GHI ÂM'; $st.className = 'rec-dot'; e.target.textContent = 'Tạm dừng'; }
+  $('pause').onclick = () => {
+    if (L.interruptedAt) return resume();
+    L.paused = !L.paused;
+    if (L.paused) { if (L.mr && L.mr.state === 'recording') L.mr.pause(); setPausedUI(); return; }
+    if (L.mr && L.mr.state === 'paused') L.mr.resume(); else openSegment(0);
+    L.lastTick = Date.now();
+    $('st').textContent = '● ĐANG GHI ÂM'; $('st').className = 'rec-dot'; $('pause').textContent = 'Tạm dừng';
   };
+  $('resume').onclick = () => resume();
 
   const finish = async () => {
-    stopped = true;
-    clearInterval(tick);
-    $gear.hidden = false;
+    if (L.stopped) return;
+    L.stopped = true;
+    clearInterval(tick); clearTimeout(L.pumpTimer);
     document.removeEventListener('visibilitychange', onVis);
     removeEventListener('beforeunload', onUnload);
-    try { wakeLock?.release(); } catch {}
-    if (recorder.state !== 'inactive') {
-      await new Promise((r) => { recorder.onstop = r; recorder.stop(); });
-    }
-    stream.getTracks().forEach((t) => t.stop());
-    await Promise.all(writes);
-    rec.durationSec = elapsed; rec.status = 'pending';
-    await recs.put(rec);
+    try { L.wakeLock && L.wakeLock.release(); } catch {}
+    closeSegment();
+    await Promise.all(L.closing);
+    L.stream.getTracks().forEach((t) => t.stop());
     activeRecId = null;
-
-    $view.innerHTML = `<div class="card"><h2 id="up">Đang tải bản ghi lên… 0%</h2>
-      <div class="bar"><div id="upbar" style="width:0;background:var(--primary)"></div></div>
+    $gear.hidden = false;
+    $view.innerHTML = `<div class="card"><h2 id="fin">Đang tải phần cuối lên máy chủ…</h2>
       <div class="muted">Vui lòng giữ trang này mở cho đến khi xong.</div></div>`;
     try {
-      const id = await uploadRec(rec, (p) => {
-        document.getElementById('up').textContent = `Đang tải bản ghi lên… ${p}%`;
-        document.getElementById('upbar').style.width = p + '%';
-      });
+      const id = await finishLive(rec, (t) => { if (t && $('fin')) $('fin').textContent = t; });
       location.replace('#/m/' + id);
     } catch (e) {
-      alert(`Chưa tải lên được: ${e.message}\n\nBản ghi đã được lưu trên máy. Bạn có thể tải lên lại ở màn hình chính.`);
+      alert(`Chưa tạo được biên bản: ${e.message}\n\nBản ghi vẫn lưu trên máy. Mở lại màn hình chính và bấm "Tải lên & tạo biên bản".`);
       location.replace('#/');
     }
   };
-  document.getElementById('stop').onclick = () => { if (confirm('Kết thúc cuộc họp và tạo biên bản?')) finish(); };
-  cleanup = () => { if (!stopped) finish(); };
+  $('stop').onclick = () => { if (confirm('Kết thúc cuộc họp và tạo biên bản?')) finish(); };
+  cleanup = () => { if (!L.stopped) finish(); };
+
+  attachTrack();
+  openSegment(0);
+  await lock();
+  showUp();
 }
 
 // ------------------------------------------------------------------ màn hình: biên bản
@@ -390,6 +650,12 @@ async function meeting(id) {
       ${!m.minutes ? `<div class="card no-print">${titleBlock(m)}</div>` : ''}
       ${processing ? `<div class="card center"><div class="spinner"></div><div>${esc(m.progress || STATUS[m.status])}</div>
         <div class="muted">Cuộc họp 1 giờ thường mất 2–5 phút. Có thể đóng trang, máy chủ vẫn xử lý.</div></div>` : ''}
+      ${m.status === 'recording' ? `<div class="card notice no-print"><h2>Đang ghi âm</h2>
+        <div class="muted">Đã có ${m.segments_uploaded} đoạn trên máy chủ. Nếu buổi ghi trên thiết bị kia đã bị ngắt hẳn,
+        bạn có thể tạo biên bản từ những đoạn đã có.</div>
+        <button class="btn" id="forceFinish">Tạo biên bản từ phần đã tải lên</button></div>` : ''}
+      ${(m.gaps || []).length ? `<div class="card notice no-print">${m.gaps.map((g) =>
+        `<div>⚠ Mất ghi âm <b>${dur(g.sec)}</b> tại phút ${dur(g.at)} (micro bị ngắt khi chuyển app).</div>`).join('')}</div>` : ''}
       ${m.status === 'failed' ? `<div class="card" style="border-color:var(--accent)"><h2 class="err">Xử lý lỗi</h2>
         <div class="muted">${esc(m.error)}</div><button class="btn" id="retry">Thử lại</button></div>` : ''}
       ${m.minutes ? minutesHtml(m) + `
@@ -419,6 +685,11 @@ async function meeting(id) {
     const filename = `bien-ban-${m.meeting_date}-${id}`;
 
     on('retry', busy(async () => { await api(`/meetings/${id}/retry`, { method: 'POST' }); render(); }));
+    on('forceFinish', busy(async () => {
+      if (!confirm('Tạo biên bản từ các đoạn đã có trên máy chủ? Phần chưa tải lên sẽ không có trong biên bản.')) return;
+      await api(`/sessions/${id}/finish`, { method: 'POST', body: JSON.stringify({ force: true }) });
+      render();
+    }));
     on('regen', busy(async () => { await api(`/meetings/${id}/regenerate`, { method: 'POST' }); render(); }));
     on('tx', () => { showTx = !showTx; render(); });
     on('print', () => window.print());

@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     minutes TEXT,               -- JSON biên bản
     cost_usd REAL DEFAULT 0,
     cost_detail TEXT,           -- JSON list từng lần gọi API
+    segments TEXT,              -- JSON list các file ghi âm (ghi trực tiếp: mỗi đoạn ~5 phút)
+    chunks TEXT,                -- JSON kế hoạch chép lời + kết quả TỪNG đoạn (để làm tiếp khi lỗi)
     remaining_after_usd REAL,
     created_at TEXT,
     updated_at TEXT
@@ -29,7 +31,7 @@ CREATE TABLE IF NOT EXISTS meetings (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 """
 
-JSON_FIELDS = ("participants", "minutes", "cost_detail")
+JSON_FIELDS = ("participants", "minutes", "cost_detail", "segments", "chunks")
 
 
 def _conn():
@@ -43,6 +45,11 @@ def init():
     config.AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     with _lock, _conn() as c:
         c.executescript(SCHEMA)
+        # Nâng cấp DB cũ trên VPS: thêm cột còn thiếu
+        cols = {r[1] for r in c.execute("PRAGMA table_info(meetings)")}
+        for col in ("segments", "chunks"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE meetings ADD COLUMN {col} TEXT")
 
 
 def now():

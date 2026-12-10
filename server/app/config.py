@@ -13,6 +13,9 @@ BUDGET_USD = float(os.getenv("BUDGET_USD", "10"))
 USD_VND = float(os.getenv("USD_VND", "26000"))
 TRANSCRIBE_MODEL = os.getenv("TRANSCRIBE_MODEL", "gemini-3.5-flash-lite")
 MINUTES_MODEL = os.getenv("MINUTES_MODEL", "gemini-3.8-flash")
+# Model dự phòng khi model chính quá tải (503/429/500) sau khi đã thử lại. Để trống = không dùng.
+TRANSCRIBE_FALLBACK_MODEL = os.getenv("TRANSCRIBE_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+MINUTES_FALLBACK_MODEL = os.getenv("MINUTES_FALLBACK_MODEL", "gemini-3.5-flash-lite")
 CHUNK_MINUTES = int(os.getenv("CHUNK_MINUTES", "20"))
 
 # Gửi biên bản qua email (tuỳ chọn). Gmail: smtp.gmail.com, 587, dùng "Mật khẩu ứng dụng".
