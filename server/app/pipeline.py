@@ -398,8 +398,9 @@ def write_minutes(mid: str) -> dict:
 
 def _finish(mid: str, minutes: dict):
     remaining = budget_status()["remaining_usd"]
-    db.update_meeting(mid, minutes=minutes, status="done", progress="Hoàn tất", error=None,
-                      remaining_after_usd=remaining)
+    # Bản nháp: người dùng rà soát, sửa lỗi nhỏ rồi mới phê duyệt (status "done")
+    db.update_meeting(mid, minutes=minutes, minutes_ai=minutes, status="review", progress="Chờ rà soát & phê duyệt",
+                      error=None, approved_at=None, remaining_after_usd=remaining)
 
 
 def process(mid: str):

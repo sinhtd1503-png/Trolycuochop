@@ -18,7 +18,7 @@ const dur = (sec) => { sec = Math.floor(sec || 0); const h = Math.floor(sec / 36
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`; };
 const viDate = (iso) => { const [y, m, d] = String(iso || '').slice(0, 10).split('-'); return d ? `${d}/${m}/${y}` : iso || ''; };
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-const STATUS = { recording: 'Đang ghi âm', queued: 'Đang chờ', transcribing: 'Đang chép lời', writing: 'Đang soạn biên bản', done: 'Hoàn tất', failed: 'Lỗi' };
+const STATUS = { review: '📝 Chờ rà soát & phê duyệt', recording: 'Đang ghi âm', queued: 'Đang chờ', transcribing: 'Đang chép lời', writing: 'Đang soạn biên bản', done: 'Hoàn tất', failed: 'Lỗi' };
 const go = (r) => { location.hash = '#/' + r; };
 
 function toast(msg, ms = 3000) {
@@ -185,7 +185,7 @@ async function home() {
     if (!el) return;
     el.innerHTML = list.length ? list.map((m) => {
       const cls = m.status === 'done' ? 'status-done' : m.status === 'failed' ? 'status-failed' : 'status-run';
-      const st = ['done', 'failed'].includes(m.status) ? STATUS[m.status] : m.progress || STATUS[m.status];
+      const st = ['done', 'failed', 'review'].includes(m.status) ? STATUS[m.status] : m.progress || STATUS[m.status];
       return `<div class="card item" data-id="${esc(m.id)}">
         <div style="font-weight:600">${esc(m.title || 'Cuộc họp')}</div>
         <div class="muted">${viDate(m.meeting_date)} · ${dur(m.duration_sec)}</div>
@@ -645,7 +645,8 @@ async function meeting(id) {
 
   const render = async () => {
     const [m, b] = await Promise.all([api('/meetings/' + id), api('/budget')]);
-    const processing = !['done', 'failed'].includes(m.status);
+    const processing = !['done', 'failed', 'review'].includes(m.status);
+    const reviewing = m.status === 'review' && m.minutes;
     $view.innerHTML = `
       ${!m.minutes ? `<div class="card no-print">${titleBlock(m)}</div>` : ''}
       ${processing ? `<div class="card center"><div class="spinner"></div><div>${esc(m.progress || STATUS[m.status])}</div>
@@ -658,7 +659,24 @@ async function meeting(id) {
         `<div>⚠ Mất ghi âm <b>${dur(g.sec)}</b> tại phút ${dur(g.at)} (micro bị ngắt khi chuyển app).</div>`).join('')}</div>` : ''}
       ${m.status === 'failed' ? `<div class="card" style="border-color:var(--accent)"><h2 class="err">Xử lý lỗi</h2>
         <div class="muted">${esc(m.error)}</div><button class="btn" id="retry">Thử lại</button></div>` : ''}
-      ${m.minutes ? minutesHtml(m) + `
+      ${reviewing ? `<div class="card notice no-print">
+          <h2>📝 Rà soát biên bản trước khi phê duyệt</h2>
+          <div class="muted">Đây là <b>bản nháp</b> do AI soạn. Hãy đối chiếu, sửa tên người, số liệu, PIC, deadline… —
+            thay đổi được <b>tự động lưu nháp</b>. Biên bản chỉ được lưu chính thức và chia sẻ (email, Word, in) sau khi bấm
+            <b>Phê duyệt</b>.</div>
+          <div class="muted" style="margin-top:6px">Ngày họp ${viDate(m.meeting_date)} · Thời lượng ${dur(m.duration_sec)} ·
+            <span id="saveState">Chưa có thay đổi</span></div>
+        </div>
+        <div id="rev"></div>
+        <div class="review-bar no-print">
+          <div class="row"><button class="btn secondary" id="preview">👁 Xem trước</button>
+            <button class="btn secondary" id="restoreAi">↺ Khôi phục bản AI</button></div>
+          <button class="btn ok" id="approve">✓ Phê duyệt biên bản</button>
+        </div>` : ''}
+      ${m.minutes && m.status === 'failed' ? minutesHtml(m) : ''}
+      ${m.minutes && m.status === 'done' ? `<div class="card no-print approved-bar">
+          <span>✓ Đã phê duyệt${m.approved_at ? ' lúc ' + esc(new Date(m.approved_at).toLocaleString('vi-VN')) : ''}</span>
+          <button class="linkbtn" id="reopen">Mở lại để chỉnh sửa</button></div>` + minutesHtml(m) + `
         <div class="no-print">
           <h2 style="margin-top:16px">Chia sẻ biên bản</h2>
           <button class="btn" id="email">✉︎&nbsp; Gửi qua email</button>
@@ -671,7 +689,7 @@ async function meeting(id) {
       <div class="no-print">
         ${m.transcript ? `<button class="btn secondary" id="tx">${showTx ? 'Ẩn' : 'Xem'} bản ghi lời thoại</button>
           ${showTx ? `<div class="card"><pre class="transcript">${esc(m.transcript)}</pre></div>` : ''}
-          ${!processing ? `<button class="btn secondary" id="regen">Soạn lại biên bản (tốn thêm ~$0.02)</button>` : ''}` : ''}
+          ${!processing ? `<button class="btn secondary" id="regen">Cho AI soạn lại từ đầu (tốn thêm ~$0.02)</button>` : ''}` : ''}
         <a class="muted" href="#/budget" style="display:block;margin:12px 0;text-align:center">
           Chi phí xử lý: ${usd(m.cost_usd)} · Ngân sách còn lại: ${usd(b.remaining_usd)} — xem Quản trị ngân sách ›</a>
         ${!processing ? `<button class="btn danger" id="del">Xoá cuộc họp</button>` : ''}
@@ -690,7 +708,43 @@ async function meeting(id) {
       await api(`/sessions/${id}/finish`, { method: 'POST', body: JSON.stringify({ force: true }) });
       render();
     }));
-    on('regen', busy(async () => { await api(`/meetings/${id}/regenerate`, { method: 'POST' }); render(); }));
+    on('regen', busy(async () => {
+      if (!confirm('AI sẽ soạn lại biên bản từ bản ghi lời thoại. Bản đang có (kể cả phần bạn đã sửa) sẽ được thay bằng bản nháp mới cần phê duyệt lại. Tiếp tục?')) return;
+      await api(`/meetings/${id}/regenerate`, { method: 'POST' }); render();
+    }));
+    on('reopen', busy(async () => {
+      if (!confirm('Mở lại biên bản để chỉnh sửa? Biên bản sẽ về trạng thái chờ duyệt và tạm thời không chia sẻ được cho đến khi phê duyệt lại.')) return;
+      await api(`/meetings/${id}/reopen`, { method: 'POST' }); render();
+    }));
+    if (reviewing) {
+      const ed = mountReview(m);
+      cleanup = () => { clearTimeout(timer); ed.flush().catch(() => {}); };
+      let previewing = false;
+      on('preview', () => {
+        previewing = !previewing;
+        document.getElementById('preview').textContent = previewing ? '✎ Quay lại sửa' : '👁 Xem trước';
+        if (previewing) {
+          document.getElementById('rev').innerHTML = `<div class="preview">${minutesHtml({ ...m, minutes: ed.draft })}</div>`;
+        } else ed.draw();
+        window.scrollTo(0, 0);
+      });
+      on('restoreAi', () => {
+        if (!m.minutes_ai) return toast('Không có bản AI gốc');
+        if (!confirm('Bỏ mọi chỉnh sửa và quay về bản AI soạn ban đầu?')) return;
+        previewing = false; document.getElementById('preview').textContent = '👁 Xem trước';
+        ed.reset(m.minutes_ai);
+      });
+      on('approve', busy(async () => {
+        const d = ed.draft;
+        if (!String(d.title || '').trim()) throw new Error('Chủ đề cuộc họp không được để trống.');
+        const n = d.action_items.filter((a) => String(a.title || a.description || '').trim()).length;
+        if (!confirm(`Phê duyệt biên bản "${d.title}" với ${n} hành động? Sau khi phê duyệt, biên bản được lưu chính thức và có thể chia sẻ.`)) return;
+        await ed.flush();
+        await api(`/meetings/${id}/approve`, { method: 'POST', body: JSON.stringify({ minutes: d }) });
+        toast('Đã phê duyệt biên bản ✓', 3500);
+        await render(); window.scrollTo(0, 0);
+      }));
+    }
     on('tx', () => { showTx = !showTx; render(); });
     on('print', () => window.print());
     on('editTitle', () => {
@@ -732,6 +786,102 @@ async function meeting(id) {
     if (processing) timer = setTimeout(() => render().catch(() => {}), 4000);
   };
   await render();
+}
+
+// ------------------------------------------------------------------ rà soát biên bản (bản nháp)
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const lines = (arr) => (arr || []).join('\n');
+const rowsFor = (text, min = 2) => Math.max(min, String(text || '').split('\n').length + 1);
+
+function editorHtml(d) {
+  const inp = (k, v, ph, extra = '') => `<input data-k="${k}" value="${esc(v)}" placeholder="${esc(ph)}" ${extra}>`;
+  const ta = (k, v, ph, isLines) => { const t = isLines ? lines(v) : (v || '');
+    return `<textarea data-k="${k}" ${isLines ? 'data-lines="1"' : ''} rows="${rowsFor(t)}" placeholder="${esc(ph)}">${esc(t)}</textarea>`; };
+  const x = (act, i, j, title) => `<button class="x" data-act="${act}" data-i="${i ?? ''}" data-j="${j ?? ''}" title="${title}" aria-label="${title}">✕</button>`;
+  const add = (act, label, i) => `<button class="btn secondary sm" data-act="${act}" data-i="${i ?? ''}">${label}</button>`;
+  return `
+  <div class="card ed"><h2>Chủ đề cuộc họp</h2>${inp('title', d.title, 'Chủ đề cuộc họp')}</div>
+  <div class="card ed"><h2>Thành phần tham dự</h2>
+    ${d.participants.map((p, i) => `<div class="ed-row">${inp(`participants.${i}.name`, p.name, 'Họ tên')}
+      ${inp(`participants.${i}.role`, p.role || '', 'Vai trò / đơn vị')}${x('del-part', i, null, 'Xoá người này')}</div>`).join('')}
+    ${add('add-part', '+ Thêm người tham dự')}</div>
+  <div class="card ed"><h2>I. Tóm tắt</h2>${ta('summary', d.summary, 'Tóm tắt điều hành 3–5 câu')}</div>
+  <div class="card ed"><h2>II. Nội dung chia sẻ</h2>
+    ${d.shared_info.map((t, i) => `<div class="ed-topic">
+      <div class="ed-row"><b class="ed-no">${i + 1}.</b>${inp(`shared_info.${i}.topic`, t.topic, 'Chủ đề')}${x('del-topic', i, null, 'Xoá chủ đề')}</div>
+      ${t.contributions.map((c, j) => `<div class="ed-contrib">
+        <div class="ed-row">${inp(`shared_info.${i}.contributions.${j}.speaker`, c.speaker, 'Người chia sẻ')}${x('del-contrib', i, j, 'Xoá người chia sẻ')}</div>
+        ${ta(`shared_info.${i}.contributions.${j}.points`, c.points, 'Mỗi ý một dòng', true)}</div>`).join('')}
+      ${add('add-contrib', '+ Thêm người chia sẻ', i)}</div>`).join('')}
+    ${add('add-topic', '+ Thêm chủ đề')}</div>
+  <div class="card ed"><h2>III. Quyết định / thống nhất</h2>${ta('decisions', d.decisions, 'Mỗi quyết định một dòng', true)}</div>
+  <div class="card ed"><h2>IV. Hành động tiếp theo</h2>
+    ${d.action_items.map((a, i) => `<div class="ed-action">
+      <div class="ed-row"><b class="ed-no">${i + 1}.</b>${inp(`action_items.${i}.title`, a.title, 'Tên hành động')}${x('del-action', i, null, 'Xoá hành động')}</div>
+      ${ta(`action_items.${i}.description`, a.description, 'Mô tả nội dung / đầu ra mong muốn')}
+      <div class="ed-row">${inp(`action_items.${i}.pic`, a.pic, 'PIC (người phụ trách)')}${inp(`action_items.${i}.deadline`, a.deadline, 'Deadline (dd/mm/yyyy)')}</div>
+    </div>`).join('')}
+    ${add('add-action', '+ Thêm hành động')}</div>
+  <div class="card ed"><h2>V. Vấn đề còn bỏ ngỏ</h2>${ta('open_issues', d.open_issues, 'Mỗi vấn đề một dòng (để trống nếu không có)', true)}</div>`;
+}
+
+function setPath(obj, path, value) {
+  const ks = path.split('.');
+  let o = obj;
+  ks.slice(0, -1).forEach((k) => { o = o[/^\d+$/.test(k) ? Number(k) : k]; });
+  o[ks[ks.length - 1]] = value;
+}
+
+function mountReview(m) {
+  const box = document.getElementById('rev');
+  const $state = document.getElementById('saveState');
+  let draft = clone(m.minutes);
+  ['participants', 'shared_info', 'decisions', 'action_items', 'open_issues'].forEach((k) => { draft[k] = draft[k] || []; });
+  let timer = null, dirty = false, chain = Promise.resolve();
+
+  const save = () => {
+    clearTimeout(timer);
+    if (!dirty) return chain;
+    dirty = false;
+    const body = JSON.stringify({ minutes: draft });
+    chain = chain.then(() => api(`/meetings/${m.id}/minutes`, { method: 'PUT', body }))
+      .then(() => { $state.textContent = '✓ Đã lưu nháp lúc ' + new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }); })
+      .catch((e) => { dirty = true; $state.textContent = '⚠ Chưa lưu được nháp: ' + e.message; throw e; });
+    return chain;
+  };
+  const schedule = () => { dirty = true; $state.textContent = 'Đang sửa…'; clearTimeout(timer); timer = setTimeout(() => save().catch(() => {}), 1200); };
+  const draw = () => { box.innerHTML = editorHtml(draft); };
+
+  box.oninput = (e) => {
+    const el = e.target, k = el.dataset && el.dataset.k;
+    if (!k) return;
+    setPath(draft, k, el.dataset.lines ? el.value.split('\n') : el.value);
+    if (el.tagName === 'TEXTAREA') el.rows = rowsFor(el.value);
+    schedule();
+  };
+  box.onclick = (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const i = Number(b.dataset.i), j = Number(b.dataset.j), act = b.dataset.act;
+    const needOk = (msg) => confirm(msg);
+    if (act === 'add-part') draft.participants.push({ name: '', role: '' });
+    else if (act === 'del-part') draft.participants.splice(i, 1);
+    else if (act === 'add-topic') draft.shared_info.push({ topic: '', contributions: [{ speaker: '', points: [] }] });
+    else if (act === 'del-topic') { if (!needOk('Xoá cả chủ đề này và các ý bên trong?')) return; draft.shared_info.splice(i, 1); }
+    else if (act === 'add-contrib') draft.shared_info[i].contributions.push({ speaker: '', points: [] });
+    else if (act === 'del-contrib') draft.shared_info[i].contributions.splice(j, 1);
+    else if (act === 'add-action') draft.action_items.push({ title: '', description: '', pic: '', deadline: '' });
+    else if (act === 'del-action') { if (!needOk('Xoá hành động này?')) return; draft.action_items.splice(i, 1); }
+    draw(); schedule();
+    if (act.startsWith('add-')) { const all = box.querySelectorAll('input'); const last = [...all].filter((x) => x.value === '').pop(); last && last.focus(); }
+  };
+  draw();
+  return {
+    get draft() { return draft; },
+    draw,
+    flush: () => save(), // lưu ngay phần đang sửa dở (nếu có)
+    reset(minutes) { draft = clone(minutes); draw(); schedule(); },
+  };
 }
 
 function emailForm(m, b) {

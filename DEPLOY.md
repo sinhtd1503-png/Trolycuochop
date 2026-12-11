@@ -450,3 +450,37 @@ cd /opt/trolycuochop/server && sed -i "/^CHUNK_MINUTES=/d" .env && echo "CHUNK_M
 
 - `CHUNK_MINUTES=15` — độ dài mỗi đoạn gửi Gemini (mặc định 20). Đoạn ngắn hơn → lỗi một đoạn thì làm lại ít hơn.
 - `TRANSCRIBE_FALLBACK_MODEL=` / `MINUTES_FALLBACK_MODEL=` — đổi model dự phòng (để trống = tắt dự phòng).
+
+---
+---
+
+# PHẦN 5 — Rà soát & phê duyệt biên bản
+
+## Bước 21 — Cập nhật server trên VPS
+
+Đăng nhập VPS (Bước 1), rồi dán:
+
+```
+cd /opt/trolycuochop && git pull && cd server && docker compose up -d --build && sleep 5 && curl -s http://127.0.0.1:8088/health
+```
+
+✅ Thấy `{"ok":true}` là xong. Trên iPad/iPhone: đóng hẳn trang web rồi mở lại để nhận giao diện mới.
+Các biên bản cũ (tạo trước bản cập nhật này) được coi là **đã phê duyệt**, không cần làm gì.
+
+## Bước 22 — Cách dùng
+
+1. Ghi âm / tải file lên như cũ. AI soạn xong → biên bản ở trạng thái **📝 Chờ rà soát & phê duyệt** (bản nháp).
+2. Mở biên bản → màn hình **Rà soát**: sửa trực tiếp chủ đề, người tham dự, tóm tắt, nội dung chia sẻ (mỗi ý một dòng),
+   quyết định, bảng hành động (tên, mô tả, PIC, deadline), vấn đề bỏ ngỏ. Nút **+ Thêm…** / **✕** để thêm, xoá dòng.
+   - Mọi thay đổi **tự lưu nháp** (dòng "✓ Đã lưu nháp lúc …"). Thoát ra, mở lại vẫn còn.
+   - **👁 Xem trước**: xem biên bản đúng như khi in.
+   - **↺ Khôi phục bản AI**: bỏ mọi chỉnh sửa, quay về bản AI soạn ban đầu.
+   - **Xem bản ghi lời thoại**: đối chiếu khi nghi AI nghe nhầm.
+3. Bấm **✓ Phê duyệt biên bản** → biên bản được **lưu chính thức** (dòng trống tự bỏ, hành động đánh số lại,
+   PIC/deadline trống ghi "Chưa xác định"). Lúc này mới **gửi email / tải Word / in / chia sẻ** được.
+4. Cần sửa sau khi đã duyệt: bấm **Mở lại để chỉnh sửa** → sửa → **Phê duyệt** lại.
+   (Trong lúc mở lại, biên bản tạm thời không chia sẻ được.)
+
+> App Android (bản đã cài) chưa có màn hình rà soát: biên bản chờ duyệt sẽ hiện vòng xoay "đang xử lý" và
+> không chia sẻ được. Hãy rà soát & phê duyệt trên **bản web** (mở bằng Chrome trên Android cũng được);
+> sau khi phê duyệt, app Android chia sẻ file Word bình thường.

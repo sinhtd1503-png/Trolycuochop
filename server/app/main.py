@@ -12,7 +12,7 @@ from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, export, mailer, pipeline
+from . import config, db, export, mailer, pipeline, review
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 app = FastAPI(title="Trợ lý cuộc họp")
@@ -205,6 +205,53 @@ def patch_meeting(mid: str, body: MeetingPatch):
     return {"ok": True, "title": title}
 
 
+# ------------------------------------------------------------ rà soát & phê duyệt
+class MinutesIn(BaseModel):
+    minutes: review.Minutes
+
+
+@app.put("/meetings/{mid}/minutes", dependencies=[Depends(auth)])
+def save_draft(mid: str, body: MinutesIn):
+    """Lưu bản nháp đang rà soát (tự động lưu khi sửa)."""
+    m = _get(mid)
+    if m["status"] != "review":
+        raise HTTPException(409, "Chỉ sửa được biên bản đang chờ duyệt. Bấm 'Mở lại để chỉnh sửa' trước.")
+    mn = review.to_dict(body.minutes)
+    db.update_meeting(mid, minutes=mn, title=mn["title"].strip() or m["title"])
+    return {"ok": True}
+
+
+@app.post("/meetings/{mid}/approve", dependencies=[Depends(auth)])
+def approve(mid: str, body: MinutesIn | None = None):
+    """Phê duyệt: chuẩn hoá và chính thức lưu biên bản. Chỉ biên bản đã duyệt mới chia sẻ được."""
+    m = _get(mid)
+    if m["status"] != "review":
+        raise HTTPException(409, "Biên bản không ở trạng thái chờ duyệt")
+    mn = review.clean(body.minutes if body else review.Minutes(**m["minutes"]))
+    if not mn["title"]:
+        raise HTTPException(400, "Chủ đề cuộc họp không được để trống")
+    db.update_meeting(mid, minutes=mn, title=mn["title"], status="done", progress="Đã phê duyệt",
+                      approved_at=db.now())
+    return {"ok": True}
+
+
+@app.post("/meetings/{mid}/reopen", dependencies=[Depends(auth)])
+def reopen(mid: str):
+    """Mở lại biên bản đã duyệt để sửa; cần phê duyệt lại."""
+    m = _get(mid)
+    if m["status"] != "done" or not m.get("minutes"):
+        raise HTTPException(409, "Chỉ mở lại được biên bản đã phê duyệt")
+    db.update_meeting(mid, status="review", progress="Chờ rà soát & phê duyệt", approved_at=None)
+    return {"ok": True}
+
+
+def _approved(m: dict):
+    if not m.get("minutes"):
+        raise HTTPException(409, "Biên bản chưa sẵn sàng")
+    if m["status"] != "done":
+        raise HTTPException(409, "Biên bản chưa được phê duyệt — hãy rà soát và bấm Phê duyệt trước khi chia sẻ.")
+
+
 @app.post("/meetings/{mid}/retry", dependencies=[Depends(auth)])
 def retry(mid: str):
     m = _get(mid)
@@ -219,7 +266,7 @@ def retry(mid: str):
 def regenerate(mid: str):
     """Soạn lại biên bản từ transcript có sẵn (rẻ, không chép lời lại)."""
     m = _get(mid)
-    if not m.get("transcript") or m["status"] not in ("done", "failed"):
+    if not m.get("transcript") or m["status"] not in ("done", "failed", "review"):
         raise HTTPException(409, "Chưa có transcript hoặc đang xử lý")
     db.update_meeting(mid, status="writing", progress="Đang soạn lại biên bản")
     pipeline.submit(pipeline.regenerate, mid)
@@ -247,8 +294,7 @@ def delete(mid: str):
 @app.get("/meetings/{mid}/docx", dependencies=[Depends(auth)])
 def docx(mid: str):
     m = _get(mid)
-    if not m.get("minutes"):
-        raise HTTPException(409, "Biên bản chưa sẵn sàng")
+    _approved(m)
     return Response(
         export.to_docx(m),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -259,8 +305,7 @@ def docx(mid: str):
 @app.get("/meetings/{mid}/markdown", dependencies=[Depends(auth)])
 def markdown(mid: str):
     m = _get(mid)
-    if not m.get("minutes"):
-        raise HTTPException(409, "Biên bản chưa sẵn sàng")
+    _approved(m)
     return PlainTextResponse(export.to_markdown(m))
 
 
@@ -274,8 +319,7 @@ def email(mid: str, body: EmailIn):
     if not config.EMAIL_ENABLED:
         raise HTTPException(400, "Server chưa cấu hình gửi email (SMTP).")
     m = _get(mid)
-    if not m.get("minutes"):
-        raise HTTPException(409, "Biên bản chưa sẵn sàng")
+    _approved(m)
     to = [e.strip() for e in body.to if e.strip()]
     if not to or len(to) > 20 or not all(mailer.EMAIL_RE.match(e) for e in to):
         raise HTTPException(400, "Địa chỉ email không hợp lệ")

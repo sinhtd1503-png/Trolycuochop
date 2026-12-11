@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS meetings (
     cost_usd REAL DEFAULT 0,
     cost_detail TEXT,           -- JSON list từng lần gọi API
     segments TEXT,              -- JSON list các file ghi âm (ghi trực tiếp: mỗi đoạn ~5 phút)
+    minutes_ai TEXT,            -- JSON bản biên bản gốc do AI soạn (để khôi phục khi rà soát)
+    approved_at TEXT,           -- thời điểm phê duyệt; NULL = chưa phê duyệt
     chunks TEXT,                -- JSON kế hoạch chép lời + kết quả TỪNG đoạn (để làm tiếp khi lỗi)
     remaining_after_usd REAL,
     created_at TEXT,
@@ -31,7 +33,7 @@ CREATE TABLE IF NOT EXISTS meetings (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 """
 
-JSON_FIELDS = ("participants", "minutes", "cost_detail", "segments", "chunks")
+JSON_FIELDS = ("participants", "minutes", "minutes_ai", "cost_detail", "segments", "chunks")
 
 
 def _conn():
@@ -47,7 +49,7 @@ def init():
         c.executescript(SCHEMA)
         # Nâng cấp DB cũ trên VPS: thêm cột còn thiếu
         cols = {r[1] for r in c.execute("PRAGMA table_info(meetings)")}
-        for col in ("segments", "chunks"):
+        for col in ("segments", "chunks", "minutes_ai", "approved_at"):
             if col not in cols:
                 c.execute(f"ALTER TABLE meetings ADD COLUMN {col} TEXT")
 
@@ -95,7 +97,7 @@ def get_meeting(mid):
 def list_meetings():
     with _lock, _conn() as c:
         rows = c.execute(
-            "SELECT id,title,meeting_date,duration_sec,status,progress,cost_usd,created_at "
+            "SELECT id,title,meeting_date,duration_sec,status,progress,cost_usd,created_at,approved_at "
             "FROM meetings ORDER BY created_at DESC"
         ).fetchall()
     return [dict(r) for r in rows]

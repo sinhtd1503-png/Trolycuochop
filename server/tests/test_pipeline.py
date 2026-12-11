@@ -63,10 +63,10 @@ def test_full_flow(api, tmp_path):
     mid = r.json()["id"]
     for _ in range(100):
         m = c.get(f"/meetings/{mid}", headers=h).json()
-        if m["status"] in ("done", "failed"):
+        if m["status"] in ("done", "failed", "review"):
             break
         time.sleep(0.1)
-    assert m["status"] == "done", m.get("error")
+    assert m["status"] == "review", m.get("error")
     # 150s, chunk 1 phút -> 3 đoạn chép lời + 1 lần soạn biên bản
     steps = [d["step"] for d in m["cost_detail"]]
     assert steps == ["transcribe 1/3", "transcribe 2/3", "transcribe 3/3", "minutes"], steps
@@ -77,6 +77,8 @@ def test_full_flow(api, tmp_path):
     b = c.get("/budget", headers=h).json()
     assert abs(b["remaining_usd"] - (1 - expected)) < 1e-6
     assert abs(m["remaining_after_usd"] - b["remaining_usd"]) < 1e-6
+    assert c.get(f"/meetings/{mid}/docx", headers=h).status_code == 409  # chưa duyệt -> không chia sẻ
+    assert c.post(f"/meetings/{mid}/approve", headers=h).status_code == 200
     d = c.get(f"/meetings/{mid}/docx", headers=h)
     assert d.status_code == 200 and d.content[:2] == b"PK"
     md = c.get(f"/meetings/{mid}/markdown", headers=h).text
@@ -103,11 +105,12 @@ def test_web_email_and_browser_audio(api, tmp_path, monkeypatch):
     mid = r.json()["id"]
     for _ in range(100):
         m = c.get(f"/meetings/{mid}", headers=h).json()
-        if m["status"] in ("done", "failed"):
+        if m["status"] in ("done", "failed", "review"):
             break
         time.sleep(0.1)
-    assert m["status"] == "done", m.get("error")
+    assert m["status"] == "review", m.get("error")
     assert 19 <= m["duration_sec"] <= 21
+    assert c.post(f"/meetings/{mid}/approve", headers=h).status_code == 200
     # Email: chưa cấu hình -> 400; cấu hình rồi -> gửi kèm docx
     assert c.post(f"/meetings/{mid}/email", headers=h, json={"to": ["a@b.com"]}).status_code == 400
     sent = []
@@ -144,7 +147,7 @@ def test_title_edit_copyright_and_no_money_in_exports(api, tmp_path):
     mid = c.post("/meetings", headers=h, files={"audio": ("a.m4a", wav.read_bytes(), "audio/m4a")},
                  data={"title": "Cũ", "meeting_date": "2026-12-09"}).json()["id"]
     for _ in range(100):
-        if c.get(f"/meetings/{mid}", headers=h).json()["status"] in ("done", "failed"):
+        if c.get(f"/meetings/{mid}", headers=h).json()["status"] in ("done", "failed", "review"):
             break
         time.sleep(0.1)
     # Sửa chủ đề: cập nhật cả danh sách lẫn biên bản
@@ -154,6 +157,7 @@ def test_title_edit_copyright_and_no_money_in_exports(api, tmp_path):
     assert m["title"] == m["minutes"]["title"] == "Họp chiến lược 2027"
     assert m["copyright"] == "Copyright © 2026 SinhTD. All rights reserved."
     assert c.get("/meetings", headers=h).json()[0]["title"] == "Họp chiến lược 2027"
+    assert c.post(f"/meetings/{mid}/approve", headers=h).status_code == 200
     # Biên bản xuất ra: có bản quyền, không có tiền/ngân sách
     md = c.get(f"/meetings/{mid}/markdown", headers=h).text
     assert "Họp chiến lược 2027" in md and md.rstrip().endswith("Copyright © 2026 SinhTD. All rights reserved.")
@@ -171,7 +175,7 @@ def test_title_edit_copyright_and_no_money_in_exports(api, tmp_path):
 
 
 # ------------------------------------------------------------ lỗi Gemini 503: retry, fallback, làm tiếp
-def _wait(c, h, mid, statuses=("done", "failed")):
+def _wait(c, h, mid, statuses=("done", "failed", "review")):
     for _ in range(200):
         m = c.get(f"/meetings/{mid}", headers=h).json()
         if m["status"] in statuses:
@@ -212,7 +216,7 @@ def test_503_retry_then_success_keeps_done_chunks(api, tmp_path, monkeypatch):
     wav = _tone(tmp_path, "a.m4a", 90)  # chunk 1 phút -> 2 đoạn
     mid = c.post("/meetings", headers=h, files={"audio": ("a.m4a", wav.read_bytes(), "audio/m4a")}).json()["id"]
     m = _wait(c, h, mid)
-    assert m["status"] == "done", m["error"]
+    assert m["status"] == "review", m["error"]
     waits = [s for s in sleeps if s >= 5]
     assert len(waits) == 3 and 9 <= waits[0] <= 11 and 18 <= waits[1] <= 22 and 36 <= waits[2] <= 44
     steps = [d["step"] for d in m["cost_detail"]]
@@ -252,7 +256,7 @@ def test_fallback_then_resume_only_failed_chunk(api, tmp_path, monkeypatch):
     calls.clear()
     assert c.post(f"/meetings/{mid}/retry", headers=h).status_code == 200
     m = _wait(c, h, mid)
-    assert m["status"] == "done", m["error"]
+    assert m["status"] == "review", m["error"]
     assert [x for x in calls if "đoạn 1/2" in x[1]] == []
     # 2 lần gọi = 1 lần thật + 1 lần gọi lại không kèm thinking (model giả lập không hỗ trợ thinking)
     assert len([x for x in calls if "đoạn 2/2" in x[1]]) == 2
@@ -276,7 +280,7 @@ def test_minutes_fallback_model(api, tmp_path, monkeypatch):
     wav = _tone(tmp_path, "a.m4a", 5)
     mid = c.post("/meetings", headers=h, files={"audio": ("a.m4a", wav.read_bytes(), "audio/m4a")}).json()["id"]
     m = _wait(c, h, mid)
-    assert m["status"] == "done", m["error"]
+    assert m["status"] == "review", m["error"]
     assert m["cost_detail"][-1]["model"] == cfg.MINUTES_FALLBACK_MODEL
 
 
@@ -319,10 +323,70 @@ def test_live_session_segments_and_gap(api, tmp_path):
     assert put(3, s3, 95).status_code == 200  # gửi lại cùng đoạn: không bị trùng
     assert c.post(f"/sessions/{mid}/finish", headers=h, json={"seqs": [1, 2, 3]}).status_code == 200
     m = _wait(c, h, mid)
-    assert m["status"] == "done", m["error"]
+    assert m["status"] == "review", m["error"]
     assert m["segments_uploaded"] == 3
     assert m["gaps"] == [{"at": 50.0, "sec": 95.0}]
     assert "[00:50] ⚠ [MẤT GHI ÂM khoảng 01:35 (từ 00:50 đến 02:25)" in m["transcript"]
     assert 169 <= m["duration_sec"] <= 171  # 30 + 20 + 95 (mất) + 25
     assert c.put(f"/sessions/{mid}/segments/4", headers=h, files={"audio": ("x.webm", b"x", "audio/webm")}).status_code == 409
     assert c.delete(f"/meetings/{mid}", headers=h).status_code == 200
+
+
+# ------------------------------------------------------------ rà soát & phê duyệt
+def test_review_edit_approve_reopen(api, tmp_path):
+    c, fake = api
+    h = {"Authorization": "Bearer t"}
+    wav = _tone(tmp_path, "a.m4a", 5)
+    mid = c.post("/meetings", headers=h, files={"audio": ("a.m4a", wav.read_bytes(), "audio/m4a")},
+                 data={"title": "Họp", "meeting_date": "2026-12-11"}).json()["id"]
+    m = _wait(c, h, mid)
+    assert m["status"] == "review" and m["approved_at"] is None
+    assert m["minutes_ai"] == m["minutes"]  # bản gốc AI được giữ để khôi phục
+    assert c.get("/meetings", headers=h).json()[0]["status"] == "review"
+    # chưa duyệt: không xuất / gửi được
+    for path in ("docx", "markdown"):
+        r = c.get(f"/meetings/{mid}/{path}", headers=h)
+        assert r.status_code == 409 and "phê duyệt" in r.json()["detail"]
+
+    # sửa lỗi nhỏ, tự lưu nháp (cho phép dòng trống khi đang gõ)
+    draft = dict(m["minutes"])
+    draft["title"] = "Họp kế hoạch Q1 (đã sửa)"
+    draft["participants"] = [{"name": "Minh", "role": "Trưởng phòng"}, {"name": "  ", "role": ""}]
+    draft["action_items"] = [
+        {"title": "Báo cáo doanh thu", "description": "Gửi số liệu Q1", "pic": "Lan", "deadline": "15/12/2026"},
+        {"title": "", "description": "", "pic": "", "deadline": ""},
+        {"title": "Chuẩn bị slide", "description": "", "pic": "", "deadline": ""},
+    ]
+    draft["decisions"] = ["Chốt ngân sách marketing", ""]
+    assert c.put(f"/meetings/{mid}/minutes", headers=h, json={"minutes": draft}).status_code == 200
+    m = c.get(f"/meetings/{mid}", headers=h).json()
+    assert m["status"] == "review" and m["title"] == "Họp kế hoạch Q1 (đã sửa)"
+    assert [a["no"] for a in m["minutes"]["action_items"]] == [1, 2, 3]
+    assert m["minutes_ai"]["title"] != m["minutes"]["title"]
+    # dữ liệu sai kiểu bị từ chối
+    assert c.put(f"/meetings/{mid}/minutes", headers=h, json={"minutes": {"title": 5, "action_items": "x"}}).status_code == 422
+
+    # phê duyệt: chuẩn hoá (bỏ dòng trống, đánh số lại, điền "Chưa xác định")
+    r = c.post(f"/meetings/{mid}/approve", headers=h, json={"minutes": draft})
+    assert r.status_code == 200
+    m = c.get(f"/meetings/{mid}", headers=h).json()
+    assert m["status"] == "done" and m["approved_at"]
+    mn = m["minutes"]
+    assert [p["name"] for p in mn["participants"]] == ["Minh"]
+    assert [(a["no"], a["title"], a["pic"], a["deadline"]) for a in mn["action_items"]] == [
+        (1, "Báo cáo doanh thu", "Lan", "15/12/2026"), (2, "Chuẩn bị slide", "Chưa xác định", "Chưa xác định")]
+    assert mn["decisions"] == ["Chốt ngân sách marketing"]
+    md = c.get(f"/meetings/{mid}/markdown", headers=h).text
+    assert "Họp kế hoạch Q1 (đã sửa)" in md and "| 2 | Chuẩn bị slide |" in md
+    # đã duyệt thì không sửa nháp trực tiếp được; mở lại -> chờ duyệt, hết chia sẻ
+    assert c.put(f"/meetings/{mid}/minutes", headers=h, json={"minutes": draft}).status_code == 409
+    assert c.post(f"/meetings/{mid}/reopen", headers=h).status_code == 200
+    m = c.get(f"/meetings/{mid}", headers=h).json()
+    assert m["status"] == "review" and m["approved_at"] is None
+    assert c.get(f"/meetings/{mid}/docx", headers=h).status_code == 409
+    # chủ đề trống không phê duyệt được
+    bad = dict(mn, title="   ")
+    assert c.post(f"/meetings/{mid}/approve", headers=h, json={"minutes": bad}).status_code == 400
+    # phê duyệt lại không cần gửi nội dung (dùng bản nháp đang lưu)
+    assert c.post(f"/meetings/{mid}/approve", headers=h).status_code == 200
+    assert c.get(f"/meetings/{mid}", headers=h).json()["status"] == "done"
